@@ -78,6 +78,21 @@
     "poll_seconds": 20,
     "watch": []
   },
+  "changes": {
+    "enabled": true,
+    "baseline_days": 7,
+    "temperature": 3.0,
+    "humidity": 10,
+    "co2_mean": 150,
+    "co2_max": 1000,
+    "noise": 6,
+    "energy_ratio": 2.0,
+    "energy_min_kwh": 0.3,
+    "data_ratio": 2.0,
+    "max_lines": 8,
+    "outdoor_words": ["outdoor"],
+    "exclude": []
+  },
   "export": {
     "max_entities": 40,
     "max_mb": 8

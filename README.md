@@ -458,6 +458,22 @@ après un reboot l'heure peut être fausse jusqu'à la synchro réseau.
   port 443. Sans cela, les détections ne sont visibles que dans l'appli Netatmo.
 - `403 Forbidden` du flux vidéo local : recharger l'intégration Netatmo.
 
+### Changements notables vs hier (`changes.py`, `/changes`)
+À la fin du résumé du matin, un bloc dit si la journée sort de l'ordinaire, **hors pluie et vent** ; `/changes` (tous les membres) donne le même bloc sans limite de lignes. Tout est calculé **sur le Pi, avec l'historique de HA** : aucune donnée ne sort, aucun service externe.
+Chaque jour de 24 h est réduit à quelques chiffres, et le dernier jour est jugé contre l'**habituel** (médiane des 7 jours précédents), pas seulement contre la veille : un écart n'est signalé que s'il dépasse un **seuil absolu** ET la **variation normale du capteur** (3 écarts absolus médians).
+Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée un peu plus froide que la veille non.
+- **Température et humidité intérieures** : moyenne (seuils 3 °C et 10 points) et amplitude de la journée (le capteur dont le nom contient `outdoor` est ignoré, `changes.outdoor_words`).
+- **CO2** (lissé comme dans le résumé) : pic au-dessus de 1000 ppm, ou moyenne plus haute de 150 ppm. **Bruit** (dB) : moyenne plus haute de 6 dB, ou pics nettement plus forts : « présence ? ».
+- **Consommation des prises** (kWh par jour) : doublée (et au moins 0,3 kWh de plus), tombée à un quart de l'habituel, ou apparue sur une prise qui ne consommait pas.
+- **Appareils** : `🆕` nouveau dans HA, `🗑` retiré de HA (mémorisés dans `devices_seen.json`, ignoré par git ; la première exécution ne fait que noter l'existant), `📴` déconnecté / `📶` reconnecté (disponible plus de 90 % des 24 h d'avant, moins de 60 % maintenant, ou l'inverse).
+  Un appareil déjà dans « Sans nouvelles » n'est pas répété.
+- **Data 4G** : le volume d'hier du routeur est comparé à l'habituel (au moins 2× et 50 Mo de plus).
+- Sans écart : une ligne « Rien de notable vs hier… ». Un capteur n'est jugé qu'avec au moins 3 jours de relevés ; HA en garde 10.
+- Réglages : `"changes": {"enabled": true, "baseline_days": 7, "temperature": 3.0, "humidity": 10, "co2_mean": 150, "co2_max": 1000, "noise": 6, "energy_ratio": 2.0, "energy_min_kwh": 0.3, "data_ratio": 2.0, "max_lines": 8, "outdoor_words": ["outdoor"], "exclude": []}` ;
+  `exclude` : textes de noms de capteurs à ne jamais juger.
+- Les capteurs sont reconnus par leur unité et leur nom (`Noise` en dB, `Carbon dioxide` en ppm, `Humidity` en %, un compteur en kWh, Wh ou MWh). Un capteur au nom inhabituel n'est pas jugé : `/changes` ne le mentionnera pas.
+- Pas d'intelligence artificielle ici : ce sont des statistiques simples, reproductibles, qui marchent hors ligne. Une analyse en langage naturel (corrélations, explications) pourrait s'ajouter plus tard sur un serveur, en lui envoyant le texte du résumé (quelques ko par jour) plutôt qu'en faisant parler le Pi à une API.
+
 ### Coupure générale ou prise seule ? (`/coupures`)
 `/coupures [heures]` (administrateurs ; 48 h par défaut, 240 au plus) reconstitue ce qui s'est passé et conclut pour chaque prise redémarrée :
 - **Prises** : une prise qui perd le courant revient à sa dernière valeur sauvegardée, donc son **compteur d'énergie recule** (38,39 → 38,36 kWh) ; c'est la signature utilisée (baisse d'au moins 0,01 kWh), pour les prises qui mesurent l'énergie.

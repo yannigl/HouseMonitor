@@ -20,6 +20,7 @@ Commandes (depuis le chat configuré uniquement) :
   /stop ping   | /start ping   heartbeat Healthchecks
   /stop monitor| /start monitor résumé du matin
   /shutdown                    éteint le Pi après confirmation (/shutdown confirm), alias : /stop pi
+  /changes                     changements notables vs hier et l'habituel (température, humidité, CO2, bruit, consommation, appareils), sans limite de lignes
   /coupures [heures] | debug   reconstitue les arrêts du Pi / de HA et les prises redémarrées : coupure générale ou prise seule ?
   /restore [heures] | list     remet en marche les prises allumées avant une coupure et revenues éteintes (list : sans rien actionner)
   /restart listener            relance le bot (relit config.json et le code)
@@ -45,6 +46,7 @@ import alerts
 import arm
 import smsfwd
 import sound
+import changes
 import control
 import exportdata
 import hacontrol
@@ -133,6 +135,7 @@ COMMANDS = [
     ("data", "Data 4G : script et Pi — /data reset : remise à zéro"),
     ("list", "Appareils HA regroupés — /list <mot> : détail, /list all : toutes les entités"),
     ("update", "Le résumé du matin, maintenant — /update all : tout, /update <mot> : ce qui contient le mot"),
+    ("changes", "Changements notables vs hier et les 7 jours précédents, hors pluie et vent : température, humidité, CO2, bruit, consommation, appareils"),
     ("coupures", "Coupures de courant : arrêts du Pi et de HA, prises redémarrées, coupure générale ou prise seule — /coupures [heures] (administrateurs)"),
     ("restore", "Rallumer les prises qui étaient allumées avant une coupure : /restore [heures] · /restore list (administrateurs)"),
     ("on", "Allumer un interrupteur : /on <nom de l'appareil>"),
@@ -169,7 +172,7 @@ ADMINS = set(id_list(CFG.get("telegram_admins")))
 if CHAT_ID.lstrip("-").isdigit() and int(CHAT_ID) > 0:
     ADMINS.add(int(CHAT_ID))  # un chat privé a pour identifiant celui de l'utilisateur : le propriétaire est administrateur partout
 MEMBERS = set(id_list(CFG.get("telegram_members")))
-MEMBER_COMMANDS = {"help", "status", "update", "list", "state", "stale", "data", "arm", "on", "off", "heating", "away", "graph", "play", "launch", "send", "pause", "id"}
+MEMBER_COMMANDS = {"help", "status", "update", "list", "state", "stale", "data", "changes", "arm", "on", "off", "heating", "away", "graph", "play", "launch", "send", "pause", "id"}
 
 
 def sender_role(chat_id, user_id):
@@ -587,6 +590,8 @@ def handle(text, st, role="admin", chat_id=None):
                     print(f"/export KO : {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                     tg.reply(f"❌ Export impossible : {type(e).__name__}: {e}", chat_id=target)
             return "📄 Je prépare l'export…", export_after
+        if cmd == "/changes":
+            return changes.text(detail=True) or "Le bloc « changements notables » est désactivé (changes.enabled)."
         if cmd == "/coupures":
             nums = [a for a in args if a.replace(".", "", 1).isdigit()]
             return outages.report(min(float(nums[0]), 240.0) if nums else 48.0, debug="debug" in args)

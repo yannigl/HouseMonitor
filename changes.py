@@ -1,0 +1,303 @@
+"""Changements notables depuis la veille, hors pluie et vent : bloc ajouté à la fin du résumé du matin, et /changes.
+
+Entièrement local : l'historique de HA (10 jours) suffit, rien ne sort du Pi. Chaque jour de 24 h (le dernier, puis les 7 précédents) est réduit à quelques chiffres ;
+le dernier jour est jugé contre l'HABITUEL, la médiane des jours précédents, et pas seulement contre la veille : un dimanche froid ne fait pas une alerte, un salon à 12 °C
+alors qu'il est d'habitude à 19 °C, si. Un écart n'est signalé que s'il dépasse un seuil absolu ET sort de la variation normale du capteur (3 écarts absolus médians).
+  • température et humidité INTÉRIEURES (le capteur « outdoor » est ignoré), moyenne et amplitude ;
+  • CO2 (lissé comme dans le résumé) : pic au-dessus de 1000 ppm ou moyenne nettement plus haute ; bruit : plus bruyant qu'à l'habitude (présence ?) ;
+  • consommation des prises (kWh par jour) : doublée, tombée presque à zéro, ou apparue ;
+  • appareils : nouveaux, disparus de HA, déconnectés ou reconnectés depuis la veille ; volume du routeur 4G.
+config.json -> "changes": {"enabled": true, "baseline_days": 7, "temperature": 3.0, "humidity": 10, "co2_mean": 150, "co2_max": 1000, "noise": 6,
+                           "energy_ratio": 2.0, "energy_min_kwh": 0.3, "data_ratio": 2.0, "max_lines": 8, "outdoor_words": ["outdoor"], "exclude": []}"""
+import json
+import os
+import statistics
+import sys
+from datetime import datetime, timedelta, timezone
+
+import summary
+from common import CFG, HERE, fmt_bytes, norm
+
+C = CFG.get("changes", {})
+ENABLED = C.get("enabled", True)
+BASE_DAYS = C.get("baseline_days", 7)
+MIN_BASE = 3  # jours de comparaison minimum pour parler d'« habituel »
+TEMP, HUM = C.get("temperature", 3.0), C.get("humidity", 10.0)
+CO2_MEAN, CO2_MAX = C.get("co2_mean", 150.0), C.get("co2_max", 1000.0)
+NOISE = C.get("noise", 6.0)
+EN_RATIO, EN_MIN = C.get("energy_ratio", 2.0), C.get("energy_min_kwh", 0.3)
+DATA_RATIO = C.get("data_ratio", 2.0)
+MAX_LINES = C.get("max_lines", 8)
+OUTDOOR = [norm(x) for x in C.get("outdoor_words", ["outdoor", "exterieur", "outside"])]
+IGNORE = [norm(x) for x in C.get("exclude", [])]
+SEEN = HERE / "devices_seen.json"  # {"devices": {id: {"n", "first"}}, "gone": {id: {"n", "t"}}} : nouveaux appareils et appareils retirés de HA
+SKIP_WORDS = ("rain", "pluie", "wind", "gust", "vent")
+
+
+def kind_of(name, unit):
+    """Grandeur suivie d'un capteur, ou None (pluie et vent exclus, comme demandé)."""
+    low = norm(name)
+    if any(w in low for w in SKIP_WORDS) or any(w in low for w in IGNORE):
+        return None
+    if unit in ("°C", "°F") and summary.is_temperature(name, unit):
+        return "temperature"
+    if unit == "%" and "humidity" in low:
+        return "humidity"
+    if unit == "ppm" and ("carbon dioxide" in low or "co2" in low):
+        return "co2"
+    if unit == "dB" and "noise" in low:
+        return "noise"
+    if unit in summary.UNIT_KWH:
+        return "energy"
+    return None
+
+
+def points(series):
+    """[(heure, valeur ou None)] : None pour un état non numérique (unavailable), qui coupe la tenue de la valeur précédente."""
+    out = []
+    for st in series:
+        try:
+            t = summary.ts(st)
+        except (ValueError, KeyError, TypeError):
+            continue
+        try:
+            out.append((t, float(st["state"])))
+        except (ValueError, KeyError, TypeError):
+            out.append((t, None))
+    return out
+
+
+def day_stats(pts, a, b):
+    """Réduit la fenêtre [a, b] : moyenne pondérée par le temps (HA n'enregistre que les changements), minimum, maximum, heure du maximum, valeurs. None si moins de 40 % couverts."""
+    before = [p for p in pts if p[0] <= a]
+    seq = ([(a, before[-1][1])] if before else []) + [p for p in pts if a < p[0] <= b]
+    covered = weighted = 0.0
+    for i, (t, v) in enumerate(seq):
+        d = ((seq[i + 1][0] if i + 1 < len(seq) else b) - t).total_seconds()
+        if v is not None and d > 0:
+            covered += d
+            weighted += v * d
+    vals = [(v, t) for t, v in seq if v is not None]
+    if not vals or covered / (b - a).total_seconds() < 0.4:
+        return None
+    top = max(vals)
+    ordered = sorted(v for v, _ in vals)
+    return {"mean": weighted / covered, "min": ordered[0], "max": top[0], "max_t": top[1], "p90": ordered[min(len(ordered) - 1, int(0.9 * len(ordered)))]}
+
+
+def day_energy(series, unit, a, b):
+    """kWh consommés dans [a, b] d'après un compteur cumulé ; None sans relevé."""
+    pts = [(summary.ts(s), s) for s in series]
+    rows = [s for t, s in pts if t <= a][-1:] + [s for t, s in pts if a < t <= b]
+    return summary.consumed_kwh(rows, unit) if len(rows) >= 2 else None
+
+
+def robust(base):
+    """(médiane, écart absolu médian) d'une liste de jours."""
+    med = statistics.median(base)
+    return med, statistics.median(abs(x - med) for x in base)
+
+
+def shifted(d, med, mad, threshold):
+    """L'écart `d` dépasse le seuil absolu ET trois écarts absolus médians du capteur (sa variation normale)."""
+    return abs(d) >= threshold and abs(d) >= 3 * 1.4826 * mad
+
+
+def judge(kind, label, days, unit):
+    """Messages [(priorité, texte)] pour un capteur ; days[0] = dernier jour, days[1:] = les jours de comparaison (None si trop peu de données)."""
+    d0, base = days[0], [d for d in days[1:] if d is not None]
+    if d0 is None or len(base) < MIN_BASE:
+        return None  # historique insuffisant
+    out = []
+    if kind == "energy":
+        med = statistics.median(base)
+        yest = f", hier {days[1]:.2f}" if days[1] is not None else ""
+        if d0 >= EN_RATIO * med and d0 - med >= EN_MIN and med >= 0.05:
+            out.append((4, f"{label} : {d0:.2f} kWh, {d0 / med:.1f}× l'habituel ({med:.2f}{yest})"))
+        elif med < 0.05 and d0 >= 0.2:
+            out.append((4, f"{label} : {d0:.2f} kWh alors qu'il ne consommait pas d'habitude"))
+        elif med >= EN_MIN and d0 <= 0.25 * med and med - d0 >= EN_MIN:
+            out.append((4, f"{label} : {d0:.2f} kWh seulement, habituellement {med:.2f}{yest}" + (" (arrêté ?)" if d0 < 0.02 else "")))
+        return out
+    means = [d["mean"] for d in base]
+    med, mad = robust(means)
+    delta = d0["mean"] - med
+    yest = days[1]["mean"] if days[1] else None
+    ctx = f"habituel {med:.1f}" + (f", hier {yest:.1f}" if yest is not None else "")
+    if kind == "temperature":
+        r0, rmed = d0["max"] - d0["min"], statistics.median(d["max"] - d["min"] for d in base)
+        if shifted(delta, med, mad, TEMP):
+            out.append((3, f"{label} : {d0['mean']:.1f} °C en moyenne, {delta:+.1f} °C ({ctx})"))
+        elif r0 >= max(2 * rmed, rmed + 5):
+            out.append((3, f"{label} : amplitude de {r0:.1f} °C ({d0['min']:.1f} à {d0['max']:.1f}), habituellement {rmed:.1f}"))
+    elif kind == "humidity":
+        if shifted(delta, med, mad, HUM):
+            out.append((3, f"{label} : {d0['mean']:.0f} % en moyenne, {delta:+.0f} points (habituel {med:.0f}" + (f", hier {yest:.0f})" if yest is not None else ")")))
+    elif kind == "co2":
+        if d0["max"] >= CO2_MAX:
+            out.append((1, f"{label} : pic à {d0['max']:.0f} ppm à {d0['max_t']:%Hh%M}, moyenne {d0['mean']:.0f} (habituel {med:.0f})"))
+        elif shifted(delta, med, mad, CO2_MEAN):
+            out.append((2, f"{label} : {d0['mean']:.0f} ppm en moyenne, {delta:+.0f} ppm (habituel {med:.0f}, hier {yest:.0f})" if yest is not None
+                        else f"{label} : {d0['mean']:.0f} ppm en moyenne, {delta:+.0f} ppm (habituel {med:.0f})"))
+    elif kind == "noise":
+        p90med = statistics.median(d["p90"] for d in base)
+        if shifted(delta, med, mad, NOISE) or d0["p90"] - p90med >= NOISE + 3:
+            out.append((2, f"{label} : plus bruyant, {d0['mean']:.0f} dB en moyenne ({delta:+.0f} dB), pics à {d0['max']:.0f} dB (habituel {med:.0f}, pics {p90med:.0f}) : présence ?"))
+    return out
+
+
+def label_of(eid, name, dmap, kind):
+    """Nom lisible : l'appareil (sans « Netatmo Weather Station - ») et la grandeur."""
+    dev = (dmap.get(eid) or {}).get("n") or name
+    dev = dev.rsplit(" - ", 1)[-1]
+    word = {"temperature": "température", "humidity": "humidité", "co2": "CO2", "noise": "bruit", "energy": "énergie"}[kind]
+    return dev if kind == "energy" else f"{dev} ({word})"
+
+
+def sensor_changes(sts, dmap, now):
+    """-> (messages, nombre de capteurs jugés, nombre sans historique suffisant)."""
+    ents = summary.discover(sts)
+    wanted = {}
+    for eid, (name, unit) in ents.items():
+        k = kind_of(name, unit) if eid.startswith("sensor.") else None
+        if k and not (k in ("temperature", "humidity") and any(w in norm(name) for w in OUTDOOR)):
+            wanted[eid] = (name, unit, k)
+    if not wanted:
+        return [], 0, 0
+    hist = summary.history(list(wanted), now - timedelta(days=BASE_DAYS + 1), now)
+    msgs, judged, short = [], 0, 0
+    edges = [now - timedelta(days=k) for k in range(BASE_DAYS + 2)]  # edges[k] : fin du jour k
+    for eid, (name, unit, k) in wanted.items():
+        series = hist.get(eid, [])
+        if not series:
+            continue
+        label = label_of(eid, name, dmap, k)
+        if k == "energy":
+            days = [day_energy(series, unit, edges[i + 1], edges[i]) for i in range(BASE_DAYS + 1)]
+        else:
+            if k == "temperature":
+                series, unit = summary.to_celsius(series, unit)
+            m = summary.smooth_minutes(name)
+            if m:
+                series = summary.smooth_series(series, m)
+            pts = points(series)
+            days = [day_stats(pts, edges[i + 1], edges[i]) for i in range(BASE_DAYS + 1)]
+        res = judge(k, label, days, unit)
+        if res is None:
+            short += 1
+            continue
+        judged += 1
+        msgs += res
+    return msgs, judged, short
+
+
+def _read(path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def device_changes(cur, dmap, now):
+    """Appareils nouveaux ou retirés de HA depuis un jour (mémorisés dans devices_seen.json, la première exécution ne fait que noter l'existant)."""
+    present = {}
+    for e, st in cur.items():
+        d = (dmap.get(e) or {}).get("d")
+        if d:
+            present.setdefault(d, (dmap[e].get("n") or d))
+    seen = _read(SEEN, None)
+    first_run = not isinstance(seen, dict) or "devices" not in seen
+    devices = {} if first_run else seen["devices"]
+    gone = {} if first_run else seen.get("gone", {})
+    stamp = now.isoformat(timespec="seconds")
+    for d, n in present.items():
+        if d not in devices:
+            devices[d] = {"n": n, "first": stamp if not first_run else "1970-01-01T00:00:00+00:00"}
+            gone.pop(d, None)
+    for d in [d for d in devices if d not in present]:
+        gone[d] = {"n": devices.pop(d)["n"], "t": stamp}
+    recent = (now - timedelta(hours=26)).isoformat()
+    msgs = [(0, f"🆕 Nouvel appareil dans HA : {v['n']}") for d, v in devices.items() if v["first"] >= recent and not first_run]
+    msgs += [(0, f"🗑 Appareil retiré de HA : {v['n']}") for v in gone.values() if v["t"] >= recent]
+    gone = {d: v for d, v in gone.items() if v["t"] >= (now - timedelta(days=30)).isoformat()}
+    try:
+        tmp = SEEN.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"devices": devices, "gone": gone}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, SEEN)
+    except OSError as e:
+        print(f"devices_seen.json non écrit : {e}", file=sys.stderr)
+    return msgs
+
+
+def link_changes(skip):
+    """Appareils déconnectés ou reconnectés depuis la veille (disponibilité des dernières 24 h comparée à celle des 24 h d'avant)."""
+    import availability
+    a24, a48 = availability.compute(24), availability.compute(48)
+    out = []
+    for name, r in a24.items():
+        r48 = a48.get(name)
+        if not r48 or name in skip:
+            continue
+        p0, p1 = r["pct"], 2 * r48["pct"] - r["pct"]  # disponibilité d'aujourd'hui et de la veille (24 à 48 h)
+        short = name.rsplit(" - ", 1)[-1]
+        if p1 >= 90 and p0 <= 60:
+            out.append((0, f"📴 {short} : déconnecté, disponible {p0:.0f} % des dernières 24 h contre {p1:.0f} % la veille"))
+        elif p0 >= 90 and p1 <= 50:
+            out.append((0, f"📶 {short} : reconnecté, disponible {p0:.0f} % des dernières 24 h contre {p1:.0f} % la veille"))
+    return out
+
+
+def data_change(now):
+    """Volume du routeur 4G d'hier comparé à l'habituel."""
+    import routercount
+    rows = routercount.load()
+    today = now.astimezone().date()
+    vols = [routercount.day_volume(today - timedelta(days=k), rows) for k in range(1, BASE_DAYS + 2)]
+    base = [v for v in vols[1:] if v is not None]
+    if vols[0] is None or len(base) < MIN_BASE:
+        return []
+    med = statistics.median(base)
+    if vols[0] >= DATA_RATIO * med and vols[0] - med >= 50e6:
+        return [(5, f"📡 Routeur 4G : {fmt_bytes(vols[0])} hier, {vols[0] / med:.1f}× l'habituel ({fmt_bytes(med)}) : un appareil consomme de la data ?")]
+    return []
+
+
+def collect(skip_names=()):
+    """-> (messages triés [(priorité, texte)], nombre de capteurs jugés, nombre sans historique)."""
+    now = datetime.now(timezone.utc)
+    sts = summary.states()
+    cur = {s["entity_id"]: s for s in sts}
+    try:
+        dmap = summary.devices_map()
+    except Exception:
+        dmap = {}
+    msgs, judged, short = [], 0, 0
+    for step, fn in (("capteurs", lambda: sensor_changes(sts, dmap, now)), ("appareils", lambda: (device_changes(cur, dmap, now), 0, 0)),
+                     ("liaisons", lambda: (link_changes(set(skip_names)), 0, 0)), ("data", lambda: (data_change(now), 0, 0))):
+        try:  # chaque volet est indépendant : un échec n'enlève pas les autres
+            m, j, s = fn()
+            msgs, judged, short = msgs + m, judged + j, short + s
+        except Exception as e:
+            print(f"changements ({step}) impossibles : {type(e).__name__}: {e}", file=sys.stderr)
+    return sorted(msgs, key=lambda m: m[0]), judged, short
+
+
+def text(skip_names=(), detail=False):
+    """Bloc de fin de résumé : les changements notables, ou une ligne quand il n'y en a pas."""
+    if not ENABLED:
+        return ""
+    msgs, judged, short = collect(skip_names)
+    head = f"🔎 Changements notables vs hier et les {BASE_DAYS} jours précédents (hors pluie et vent)"
+    if msgs:
+        shown = msgs if detail else msgs[:MAX_LINES]
+        out = [head] + [f"• {t}" for _, t in shown]
+        if len(msgs) > len(shown):
+            out.append(f"• … et {len(msgs) - len(shown)} autre(s) : /changes")
+        return "\n".join(out)
+    if judged == 0:
+        return f"🔎 Comparaison avec la veille impossible : historique de HA insuffisant ({short} capteur(s) sans {MIN_BASE} jours de relevés)."
+    return f"🔎 Rien de notable vs hier et les {BASE_DAYS} jours précédents ({judged} capteurs : température, humidité, CO2, bruit, consommation ; appareils ; data 4G)"
+
+
+if __name__ == "__main__":
+    print(text(detail=True))

@@ -28,3 +28,5 @@ uptime_beat.json
 outages_log.json
 uptime_beat.tmp
 outages_log.tmp
+devices_seen.json
+devices_seen.tmp
