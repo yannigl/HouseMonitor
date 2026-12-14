@@ -459,7 +459,7 @@ après un reboot l'heure peut être fausse jusqu'à la synchro réseau.
 - `403 Forbidden` du flux vidéo local : recharger l'intégration Netatmo.
 
 ### Changements notables vs hier (`changes.py`, `/changes`)
-À la fin du résumé du matin, un bloc dit si la journée sort de l'ordinaire, **hors pluie et vent** ; `/changes` (tous les membres) donne le même bloc sans limite de lignes. Tout est calculé **sur le Pi, avec l'historique de HA** : aucune donnée ne sort, aucun service externe.
+**En tête** du résumé du matin, juste sous le titre et avant « Sans nouvelles », un bloc dit si la journée sort de l'ordinaire, **hors pluie et vent** ; `/changes` (tous les membres) donne le même bloc sans limite de lignes. Tout est calculé **sur le Pi, avec l'historique de HA** : aucune donnée ne sort, aucun service externe.
 Chaque jour de 24 h est réduit à quelques chiffres, et le dernier jour est jugé contre l'**habituel** (médiane des 7 jours précédents), pas seulement contre la veille : un écart n'est signalé que s'il dépasse un **seuil absolu** ET la **variation normale du capteur** (3 écarts absolus médians).
 Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée un peu plus froide que la veille non.
 - **Température et humidité intérieures** : moyenne (seuils 3 °C et 10 points) et amplitude de la journée (le capteur dont le nom contient `outdoor` est ignoré, `changes.outdoor_words`).

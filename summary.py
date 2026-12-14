@@ -1791,6 +1791,13 @@ def build_report(with_chart=True):
     for l in dev_lines:
         put(sections["🔌 Switches / lumières"], "• " + l)
     text = f"☀️ Résumé du {datetime.now():%d/%m} (dernières {HOURS} h)"
+    try:  # changements notables vs hier et l'habituel (hors pluie et vent), tout en haut ; les appareils déjà signalés « sans nouvelles » n'y sont pas répétés
+        import changes  # import tardif : changes importe summary
+        block = changes.text({r[1] for r in silent_rows} | {r[0] for r in missing_rows})
+        if block:
+            text += f"\n\n{block}"
+    except Exception as e:
+        print(f"changements notables impossibles : {type(e).__name__}: {e}", file=sys.stderr)
     try:  # appareils de mesure silencieux : en tête, pour qu'on ne les prenne pas pour des valeurs « stables »
         text += silent_text(silent_rows, missing_rows)
     except Exception as e:
@@ -1809,13 +1816,6 @@ def build_report(with_chart=True):
     data_title, data_lines = data_section_lines()
     if data_lines:  # trois lignes : total du routeur, calcul du script, reste du Pi
         text += f"\n\n{data_title}\n" + "\n".join(data_lines)
-    try:  # changements notables vs hier et l'habituel (hors pluie et vent) ; les appareils déjà signalés « sans nouvelles » n'y sont pas répétés
-        import changes  # import tardif : changes importe summary
-        block = changes.text({r[1] for r in silent_rows} | {r[0] for r in missing_rows})
-        if block:
-            text += f"\n\n{block}"
-    except Exception as e:
-        print(f"changements notables impossibles : {type(e).__name__}: {e}", file=sys.stderr)
     if skipped:
         shown = ", ".join(skipped[:5]) + ("…" if len(skipped) > 5 else "")
         text += (f"\n\n⚠️ {len(skipped)} entité{'s' if len(skipped) > 1 else ''} ignorée"
