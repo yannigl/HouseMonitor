@@ -262,6 +262,43 @@ def data_change(now):
     return []
 
 
+def _when(t, today):
+    return f"{t:%Hh%M}" + ("" if t.date() == today else " hier")
+
+
+def event_changes(now):
+    """Ce qui s'est passé sur l'installation elle-même dans les dernières 24 h, le plus important de la journée : arrêts du Pi (propre ou brutal), redémarrages de HA seul,
+    prises remises en marche automatiquement. Le Pi vient du suivi du listener ; à défaut (suivi récent), de son temps de marche."""
+    import outages
+    import switchrestore
+    local = now.astimezone()
+    today, start = local.date(), now - timedelta(hours=24)
+    out = []
+    downs = outages.pi_downs(start, now)
+    for d, b, clean in downs:
+        dl, bl = d.astimezone(), b.astimezone()
+        how = "arrêt demandé" if clean else "arrêt brutal, coupure de courant ou plantage"
+        if b > d:
+            out.append((-3, f"⏻ Pi redémarré à {_when(bl, today)} : arrêté depuis {dl:%Hh%M}, {how}"))
+        else:
+            out.append((-3, f"⏻ Pi arrêté vers {_when(dl, today)}, retour non daté : {how}"))
+    if not downs:
+        up = outages.uptime()
+        if up is not None and up < 24 * 3600:
+            booted = local - timedelta(seconds=up)
+            out.append((-3, f"⏻ Pi redémarré à {_when(booted, today)} (il y a {up / 3600:.0f} h)"))
+    covered = [(d, b + timedelta(minutes=6)) for d, b, _ in downs]
+    for d, b in outages.ha_downs(start, now):
+        if not any(s <= b <= e for s, e in covered):  # un arrêt de HA pendant celui du Pi n'est pas répété
+            out.append((-2, f"🔄 Home Assistant redémarré à {_when(b.astimezone(), today)} (injoignable {max(1, round((b - d).total_seconds() / 60))} min)"))
+    cut = (local - timedelta(hours=24)).replace(tzinfo=None).isoformat()
+    for key, rec in switchrestore.load().items():
+        if rec.get("ok") and rec.get("t", "") >= cut:
+            name = rec.get("n") or key.split("|")[0].split(".", 1)[-1]
+            out.append((-1, f"↩️ {name} : remise en marche automatiquement à {_when(datetime.fromisoformat(rec['t']), today)}, elle était allumée avant la coupure"))
+    return out
+
+
 def collect(skip_names=()):
     """-> (messages triés [(priorité, texte)], nombre de capteurs jugés, nombre sans historique)."""
     now = datetime.now(timezone.utc)
@@ -272,7 +309,7 @@ def collect(skip_names=()):
     except Exception:
         dmap = {}
     msgs, judged, short = [], 0, 0
-    for step, fn in (("capteurs", lambda: sensor_changes(sts, dmap, now)), ("appareils", lambda: (device_changes(cur, dmap, now), 0, 0)),
+    for step, fn in (("arrêts", lambda: (event_changes(now), 0, 0)), ("capteurs", lambda: sensor_changes(sts, dmap, now)), ("appareils", lambda: (device_changes(cur, dmap, now), 0, 0)),
                      ("liaisons", lambda: (link_changes(set(skip_names)), 0, 0)), ("data", lambda: (data_change(now), 0, 0))):
         try:  # chaque volet est indépendant : un échec n'enlève pas les autres
             m, j, s = fn()

@@ -1010,9 +1010,9 @@ def data_details_text():
     return "\n".join(out)
 
 
-def power_text():
+def power_text(reboot=True):
     """Ligne « alimentation du Pi » : nombre d'alertes de sous-tension sur la fenêtre. Vide si rien n'est lisible
-    (autre machine que le Pi, journal inaccessible)."""
+    (autre machine que le Pi, journal inaccessible). `reboot` : ajoute « Pi redémarré » (sinon c'est le bloc « changements notables » qui le dit, en tête)."""
     try:
         events = undervoltage_events(HOURS)
     except Exception as e:
@@ -1033,7 +1033,7 @@ def power_text():
         uptime_h = HOURS
     since = (f" (depuis le démarrage, il y a {uptime_h:.0f} h)" if uptime_h < HOURS else f" sur {HOURS} h")
     reboot = ""
-    if uptime_h < HOURS:  # le Pi a redémarré dans la fenêtre du résumé (coupure de courant, reboot, mise à jour) : jamais passé sous silence
+    if reboot and uptime_h < HOURS:  # le Pi a redémarré dans la fenêtre du résumé (coupure de courant, reboot, mise à jour) : jamais passé sous silence
         booted = datetime.now() - timedelta(hours=uptime_h)
         reboot = f"\n\n⏻ Pi redémarré à {booted:%Hh%M}{'' if booted.date() == datetime.now().date() else ' hier'} (il y a {uptime_h:.0f} h)"
     if not events:  # pas d'alerte : pas de ligne « alimentation » (sauf sous-tension ou bridage en ce moment)
@@ -1824,11 +1824,13 @@ def build_report(with_chart=True):
     for l in dev_lines:
         put(sections["🔌 Switches / lumières"], "• " + l)
     text = f"☀️ Résumé du {datetime.now():%d/%m} (dernières {HOURS} h)"
+    changes_in_head = False
     try:  # changements notables vs hier et l'habituel (hors pluie et vent), tout en haut ; les appareils déjà signalés « sans nouvelles » n'y sont pas répétés
         import changes  # import tardif : changes importe summary
         block = changes.text({r[1] for r in silent_rows} | {r[0] for r in missing_rows})
         if block:
             text += f"\n\n{block}"
+            changes_in_head = "⏻" in block  # le redémarrage du Pi est dit en tête : la ligne du bas serait un doublon
     except Exception as e:
         print(f"changements notables impossibles : {type(e).__name__}: {e}", file=sys.stderr)
     try:  # appareils de mesure silencieux : en tête, pour qu'on ne les prenne pas pour des valeurs « stables »
@@ -1868,7 +1870,7 @@ def build_report(with_chart=True):
         chart_data["rain"] = rain
     if chart_data and (any(chart_data[m] for m in CHART_METRICS) or chart_data.get("rain")):
         text, png, caption = attach_chart(text, chart_data)
-    return text + power_text(), png, caption
+    return text + power_text(reboot=not changes_in_head), png, caption
 
 
 def _chats(owner_only, also):

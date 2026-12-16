@@ -149,7 +149,7 @@ def restore(hours, act=True, auto=False):
         time.sleep(3)  # laisser la prise appliquer l'ordre avant de relire son état
         after = next((s["state"] for s in summary.states() if s["entity_id"] == eid), "?")
         ok = err in (None, "(2e essai)") and after == "on"
-        done[key] = {"t": datetime.now().isoformat(timespec="seconds"), "tries": rec.get("tries", 0) + 1, "ok": ok}
+        done[key] = {"t": datetime.now().isoformat(timespec="seconds"), "tries": rec.get("tries", 0) + 1, "ok": ok, "n": name}
         if ok:
             lines.append(f"✅ {name} : remise en marche ({when})")
             urgent = True
