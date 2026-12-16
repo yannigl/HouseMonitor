@@ -89,6 +89,17 @@ def wait_for_internet(timeout=900):
     return None
 
 
+def note_return(dur, rebooted):
+    """Enregistre une coupure d'Internet de `dur` secondes qui vient de finir (journal partagé outages_log.json) : le résumé et /coupures la reprennent.
+    Les dates se calculent depuis l'heure du retour : l'horloge d'un Pi sans pile n'est pas fiable pendant une coupure."""
+    try:
+        import outages  # import tardif : outages importe summary
+        back = time.time()
+        outages._log_event({"kind": "net", "down": back - dur, "back": back, "rebooted": bool(rebooted)})
+    except Exception as e:
+        print(f"modem : coupure non enregistrée : {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+
 def run():
     time.sleep(60)  # laisser le Pi et le réseau démarrer
     print(f"modem : surveillance d'Internet (redémarrage auto {'actif' if AUTO else 'désactivé'}, coupure > {DOWN_AFTER // 60} min)", flush=True)
@@ -98,6 +109,8 @@ def run():
             if internet_up():
                 if down_since is not None:
                     dur = time.monotonic() - down_since
+                    if dur >= 60:
+                        note_return(dur, rebooted)
                     if dur >= MIN_NOTIFY:
                         said = f"modem redémarré automatiquement à {rebooted:%Hh%M}" if rebooted else "sans intervention"
                         summary.send(f"📶 Internet de retour après {fmt(dur)} de coupure ({said}){(chr(10) + note) if note else ''}")

@@ -291,6 +291,13 @@ def event_changes(now):
     for d, b in outages.ha_downs(start, now):
         if not any(s <= b <= e for s, e in covered):  # un arrêt de HA pendant celui du Pi n'est pas répété
             out.append((-2, f"🔄 Home Assistant redémarré à {_when(b.astimezone(), today)} (injoignable {max(1, round((b - d).total_seconds() / 60))} min)"))
+    nets = outages.net_downs(start, now)
+    for d, b, rebooted in nets:
+        mins = max(1, round((b - d).total_seconds() / 60))
+        out.append((-2.5, f"📶 Internet coupé de {_when(d.astimezone(), today)} à {b.astimezone():%Hh%M} ({mins} min)" + (", modem 4G redémarré automatiquement" if rebooted else "")))
+    for t in outages.modem_restarts(start, now):  # redémarrage du modem (à la demande ou automatique) qui n'est dans aucune coupure notée
+        if not any(d - timedelta(minutes=2) <= t <= b + timedelta(minutes=2) for d, b, _ in nets):
+            out.append((-2.4, f"📶 Modem 4G redémarré à {_when(t.astimezone(), today)}"))
     cut = (local - timedelta(hours=24)).replace(tzinfo=None).isoformat()
     for key, rec in switchrestore.load().items():
         if rec.get("ok") and rec.get("t", "") >= cut:

@@ -184,6 +184,26 @@ def pi_downs(start, end):
     return sorted(out)
 
 
+def net_downs(start, end):
+    """[(début, fin, modem redémarré ?)] : coupures d'Internet notées par la surveillance du modem (une minute ou plus)."""
+    out = []
+    for e in _read(LOG, []):
+        if e.get("kind") == "net":
+            d, b = datetime.fromtimestamp(e["down"], timezone.utc), datetime.fromtimestamp(e["back"], timezone.utc)
+            if b >= start and d <= end:
+                out.append((min(d, b), b, bool(e.get("rebooted"))))
+    return sorted(out)
+
+
+def modem_restarts(start, end):
+    """Heures des redémarrages du modem 4G (automatiques ou /restart modem), d'après modem_state.json ; ceux qui ne tombent dans aucune coupure notée restent visibles."""
+    try:
+        times = json.loads((HERE / "modem_state.json").read_text()).get("times", [])
+    except (OSError, ValueError):
+        return []
+    return sorted(t for t in (datetime.fromtimestamp(x, timezone.utc) for x in times if isinstance(x, (int, float))) if start <= t <= end)
+
+
 def ha_downs(start, end):
     """[(arrêt, retour)] de HA seul (le Pi continuait), d'après le suivi du listener."""
     out = []
@@ -304,6 +324,11 @@ def report(hours=48.0, debug=False):
         lines.append(f"• HA démarré à {_h(t)}" + (" (arrêt propre avant)" if any(0 <= (t - s).total_seconds() <= 900 for s in ha["stopped"]) else ""))
     if not downs and not ha["started"]:
         lines.append("• aucun arrêt relevé" + (f" (journal de HA illisible : {ha_error})" if ha_error else ""))
+    nets = net_downs(start, end)
+    if nets:
+        lines.append("\n📶 Internet (4G)")
+        for d, b, rebooted in nets:
+            lines.append(f"• Internet coupé de {_h(d)} à {b.astimezone():%Hh%M} ({max(1, round((b - d).total_seconds() / 60))} min)" + (" : modem redémarré automatiquement" if rebooted else ""))
     lines.append("\n⚡ Prises (compteur d'énergie revenu en arrière = la prise a redémarré)")
     if not cuts:
         lines.append("• aucune prise n'a redémarré")

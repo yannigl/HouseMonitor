@@ -1671,6 +1671,7 @@ def build_report(with_chart=True, detail=False):
     with_chart = with_chart and CHART
     sections = defaultdict(list)
     skipped = []
+    alert_hl = []  # alertes de détecteurs / capteurs binaires du jour : [(nombre, texte)], reprises dans les « Highlights » en tête
     warn_lines = []  # avertissements du jour (batterie faible, tension anormale) : repris dans les « Highlights » en tête
     dev_lines, absorbed, dmap = [], set(), {}
     silent_rows = []
@@ -1820,6 +1821,8 @@ def build_report(with_chart=True, detail=False):
                 rule = next((m for m in MIN_ALERTS if m["match"] in norm(name)), None)
                 if line and rule and len(on_events(series)) < rule["min"]:
                     line = None
+                if line:
+                    alert_hl.append((len(on_events(series)), (f"{dname} : " if dname else "") + line))
                 key = "🚨 Alertes"
             elif eid in armed or dom == "camera":
                 line = armed_line(label, series, cur.get(eid))
@@ -1873,6 +1876,10 @@ def build_report(with_chart=True, detail=False):
         import changes  # import tardif : changes importe summary
         if changes.ENABLED:
             extra = [(-0.8, l) for l in silent_lines(silent_rows, missing_rows)] + [(0.5, w) for w in warn_lines]
+            top = sorted(alert_hl, key=lambda a: -a[0])
+            extra += [(-0.9, f"🚨 {t}") for _, t in top[:4]]  # les plus chargées d'abord ; le détail est dans la section « Alertes »
+            if len(top) > 4:
+                extra.append((-0.9, f"🚨 … et {len(top) - 4} autre(s) capteur(s) en alerte"))
             alert = power_parts()[1]
             if alert:
                 extra.append((-0.7, alert.replace("\n   → ", " : ")))

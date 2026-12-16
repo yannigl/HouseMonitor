@@ -340,6 +340,7 @@ l'utilisateur), puis `aplay`. Si le son ne sort pas :
   quand même). L'horloge du Pi n'a pas de pile : juste après un redémarrage, les heures calmes peuvent être décalées jusqu'à la synchronisation réseau.
 
 ### Redémarrage du modem 4G (`/restart modem`, redémarrage automatique)
+- **Historique** : chaque coupure d'Internet d'une minute ou plus est notée (début, fin, modem redémarré ou non) dans `outages_log.json`, ignoré par git ; elle apparaît dans les « Highlights du jour » du résumé et dans `/coupures`. Les redémarrages du modem (`modem_state.json`) y figurent aussi quand ils sont à la demande. L'historique commence à la mise en service de ce suivi.
 - `/restart modem` (administrateurs seulement, pas les membres du groupe) demande le **redémarrage** du routeur TL-MR6400, après confirmation
   (`/restart modem confirm` dans les 60 s). Internet est coupé 1 à 3 minutes, Telegram aussi ; un message « Modem de retour » arrive ensuite. C'est un
   simple redémarrage : le bot ne fait **jamais** de remise aux réglages d'usine. Il utilise les identifiants du bloc `sms` (même routeur).
@@ -469,7 +470,10 @@ après un reboot l'heure peut être fausse jusqu'à la synchro réseau.
 
 ### Highlights du jour (`changes.py`, `/changes`)
 **En tête** du résumé du matin, juste sous le titre, un bloc « 🔎 Highlights du jour » rassemble ce qu'il faut savoir d'abord, par ordre d'importance. `/changes` (tous les membres) donne le même bloc sans limite de lignes ; le détail reste dans les sections du résumé.
-- **L'installation elle-même** : `⏻` arrêt du Pi (propre ou brutal, heures du suivi du listener), `🔄` redémarrage de Home Assistant seul, `↩️` prises remises en marche automatiquement.
+- **L'installation elle-même** : `⏻` arrêt du Pi (propre ou brutal, heures du suivi du listener), `📶` **coupure d'Internet** avec sa durée et le redémarrage automatique du modem, `📶` redémarrage du modem à la demande,
+  `🔄` redémarrage de Home Assistant seul, `↩️` prises remises en marche automatiquement.
+- **Alertes** : `🚨` détecteurs de mouvement, caméras, bac plein du Roomba… les quatre capteurs les plus chargés (nombre d'alertes et dernière heure) puis « … et N autres » ; le détail reste dans la section « Alertes ». Le filtre `min_alerts` s'applique toujours
+  (un capteur « connectivity » à moins de 3 alertes n'est pas signalé).
 - **Appareils muets** (ex. « Sans nouvelles ») : `📴` un par ligne ; plusieurs muets **depuis la même minute** (à 5 min près) sont regroupés : `📴 3 appareils muets depuis 15/12 20h44 (11 h) : Netatmo Garage, Switch Abri, Switch Garage2. Même heure : un circuit ou une liaison tombé ?`
   Les silences les plus récents d'abord. Une caméra ou un appareil dont l'intégration ne charge plus y figure aussi.
 - **Alimentation du Pi** (sous-tension), `🔋` **batteries faibles** (30 % ou moins, `battery_warn`), `⚡` **tension d'une prise hors plage** (`voltage_range`).
