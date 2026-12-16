@@ -477,7 +477,7 @@ après un reboot l'heure peut être fausse jusqu'à la synchro réseau.
 - **Appareils muets** (ex. « Sans nouvelles ») : `📴` un par ligne ; plusieurs muets **depuis la même minute** (à 5 min près) sont regroupés : `📴 3 appareils muets depuis 15/12 20h44 (11 h) : Netatmo Garage, Switch Abri, Switch Garage2. Même heure : un circuit ou une liaison tombé ?`
   Les silences les plus récents d'abord. Une caméra ou un appareil dont l'intégration ne charge plus y figure aussi.
 - **Alimentation du Pi** (sous-tension), `🔋` **batteries faibles** (30 % ou moins, `battery_warn`), `⚡` **tension d'une prise hors plage** (`voltage_range`).
-- **Changements vs l'habituel**, hors pluie et vent : détaillés ci-dessous.
+- **Changements vs l'habituel** sur **tous** les paramètres sauf la météo extérieure : détaillés ci-dessous.
 Sans rien de notable : une ligne « Highlights du jour : rien de notable… ». Le bloc se désactive avec `"changes": {"enabled": false}` : le « Sans nouvelles » et les lignes d'alimentation reprennent leur place d'avant.
 
 **Changements vs l'habituel.** Chaque jour de 24 h est réduit à quelques chiffres, et le dernier jour est jugé contre l'**habituel** (médiane des 7 jours précédents), pas seulement contre la veille : un écart n'est signalé que s'il dépasse un **seuil absolu** ET la **variation normale du capteur** (3 écarts absolus médians).
@@ -488,6 +488,10 @@ Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée u
 - **Appareils** : `🆕` nouveau dans HA, `🗑` retiré de HA (mémorisés dans `devices_seen.json`, ignoré par git ; la première exécution ne fait que noter l'existant), `📴` déconnecté / `📶` reconnecté (disponible plus de 90 % des 24 h d'avant, moins de 60 % maintenant, ou l'inverse).
   Un appareil déjà dans « Sans nouvelles » n'est pas répété.
 - **Data 4G** : le volume d'hier du routeur est comparé à l'habituel (au moins 2× et 50 Mo de plus).
+- **Tous les autres capteurs numériques** (tension d'une prise, signal Wi-Fi ou Zigbee, température du CPU du Pi, débits, qualité de l'air…) : la **moyenne des dernières 24 h** est comparée à celle des jours précédents d'après les **statistiques horaires de HA**
+  (une seule requête, seuls les capteurs qui ont une `state_class` en ont). Il faut d'abord l'écart absolu minimal de l'unité (3 °C, 10 %, 6 dB, 8 dBm, 150 ppm, 8 V, 40 W…), ou à défaut 50 % de l'habituel, **et** quatre écarts absolus médians du capteur :
+  un capteur naturellement très variable ne déclenche rien. `📈` Les plus forts écarts d'abord, six au plus puis « … et N autres : /changes ». La puissance et le courant d'une prise qui mesure sa consommation ne sont pas répétés (le kWh le dit).
+  **Jamais jugés** : la météo extérieure (`outdoor`, vent, rafales, pluie, UV, soleil, éclairement, pression, point de rosée) et les batteries. Réglages : `"generic": false` (désactive), `"generic_relative": 0.5`, `"generic_max": 6`, `"exclude": ["texte"]`.
 - Sans écart : une ligne « Rien de notable vs hier… ». Un capteur n'est jugé qu'avec au moins 3 jours de relevés ; HA en garde 10.
 - Réglages : `"changes": {"enabled": true, "baseline_days": 7, "temperature": 3.0, "humidity": 10, "co2_mean": 150, "co2_max": 1000, "noise": 6, "energy_ratio": 2.0, "energy_min_kwh": 0.3, "data_ratio": 2.0, "max_lines": 8, "outdoor_words": ["outdoor"], "exclude": []}` ;
   `exclude` : textes de noms de capteurs à ne jamais juger.

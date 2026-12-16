@@ -6,11 +6,14 @@ alors qu'il est d'habitude à 19 °C, si. Un écart n'est signalé que s'il dép
   • température et humidité INTÉRIEURES (le capteur « outdoor » est ignoré), moyenne et amplitude ;
   • CO2 (lissé comme dans le résumé) : pic au-dessus de 1000 ppm ou moyenne nettement plus haute ; bruit : plus bruyant qu'à l'habitude (présence ?) ;
   • consommation des prises (kWh par jour) : doublée, tombée presque à zéro, ou apparue ;
+  • TOUS LES AUTRES capteurs numériques (tension d'une prise, signal Wi-Fi ou Zigbee, CPU du Pi, débits…) : moyenne des dernières 24 h contre l'habituel, d'après les statistiques horaires de HA ;
   • appareils : nouveaux, disparus de HA, déconnectés ou reconnectés depuis la veille ; volume du routeur 4G.
+  Jamais jugés : la météo extérieure (capteur « outdoor », vent, pluie, UV, soleil, pression, point de rosée) et les batteries (signalées à part).
 config.json -> "changes": {"enabled": true, "baseline_days": 7, "temperature": 3.0, "humidity": 10, "co2_mean": 150, "co2_max": 1000, "noise": 6,
                            "energy_ratio": 2.0, "energy_min_kwh": 0.3, "data_ratio": 2.0, "max_lines": 8, "outdoor_words": ["outdoor"], "exclude": []}"""
 import json
 import os
+import re
 import statistics
 import sys
 from datetime import datetime, timedelta, timezone
@@ -30,14 +33,27 @@ DATA_RATIO = C.get("data_ratio", 2.0)
 MAX_LINES = C.get("max_lines", 14)
 OUTDOOR = [norm(x) for x in C.get("outdoor_words", ["outdoor", "exterieur", "outside"])]
 IGNORE = [norm(x) for x in C.get("exclude", [])]
+GENERIC = C.get("generic", True)  # tous les autres capteurs numériques (tension, signal Wi-Fi, CPU du Pi, débit…) comparés à leur habituel
+GENERIC_REL = C.get("generic_relative", 0.5)  # écart minimal : 50 % de l'habituel (en plus du seuil propre à l'unité et de la variation normale du capteur)
+GENERIC_MAX = C.get("generic_max", 6)  # variations génériques affichées ; /changes les montre toutes
+# Météo extérieure et grandeurs sans intérêt ici : jamais jugées (la météo d'intérieur de la station Ecowitt, « Indoor », reste jugée par les règles de température et d'humidité)
+GENERIC_SKIP = ("outdoor", "exterieur", "outside", "wind", "gust", "rain", "pluie", "uv", "solar", "radiation", "lux", "illuminance", "pressure", "pression",
+                "dew", "feels", "windchill", "vapour", "vapor", "lightning", "batter", "vent$")
+# Écart absolu minimal par unité : en dessous, une variation n'est que du bruit
+FLOORS = {"°C": 3.0, "°F": 5.0, "%": 10.0, "dB": 6.0, "dBm": 8.0, "ppm": 150.0, "ppb": 50.0, "µg/m³": 15.0, "V": 8.0, "mV": 80.0, "A": 0.3, "W": 40.0, "lqi": 30.0}
 SEEN = HERE / "devices_seen.json"  # {"devices": {id: {"n", "first"}}, "gone": {id: {"n", "t"}}} : nouveaux appareils et appareils retirés de HA
-SKIP_WORDS = ("rain", "pluie", "wind", "gust", "vent")
+SKIP_WORDS = ("rain", "pluie", "wind", "gust", "vent$")
+
+
+def has_word(low, words):
+    """Un des `words` commence un mot du nom (« uv » dans « UV index », pas dans « nouveau »). Avec « $ » au bout, le mot entier : « vent$ » dans « vent moyen », pas dans « ventilation »."""
+    return any(re.search(r"\b" + re.escape(w.rstrip("$")) + (r"\b" if w.endswith("$") else ""), low) for w in words)
 
 
 def kind_of(name, unit):
     """Grandeur suivie d'un capteur, ou None (pluie et vent exclus, comme demandé)."""
     low = norm(name)
-    if any(w in low for w in SKIP_WORDS) or any(w in low for w in IGNORE):
+    if has_word(low, SKIP_WORDS) or any(w in low for w in IGNORE):
         return None
     if unit in ("°C", "°F") and summary.is_temperature(name, unit):
         return "temperature"
@@ -191,6 +207,65 @@ def sensor_changes(sts, dmap, now):
     return msgs, judged, short
 
 
+def judge_generic(label, unit, days):
+    """Variation d'un capteur quelconque : -> [] (rien), None (historique insuffisant) ou [(priorité, texte)]. Il faut un écart d'au moins le seuil absolu de l'unité (ou, sans seuil connu,
+    50 % de l'habituel) ET quatre écarts absolus médians du capteur ; plus le dépassement est grand, plus la ligne monte."""
+    d0, base = days[0], [d for d in days[1:] if d is not None]
+    if d0 is None or len(base) < MIN_BASE:
+        return None
+    med, mad = robust(base)
+    delta = d0 - med
+    if unit not in FLOORS and max(abs(d0), abs(med)) < 1.0:
+        return []  # grandeur minuscule dont on ne connaît pas l'échelle
+    # unité connue : son seuil absolu (un signal de -55 à -78 dBm est une vraie dégradation, mais pas 50 % du chiffre) ; sinon un écart relatif
+    thr = max(FLOORS[unit] if unit in FLOORS else GENERIC_REL * abs(med), 4 * 1.4826 * mad)
+    if thr <= 0 or abs(delta) < thr:
+        return []
+    pct = f" ({delta / abs(med) * 100:+.0f} %)" if med else ""
+    sep = "" if unit in ("%", "°C", "°F") else " "
+    return [(6 - min(abs(delta) / thr, 50) / 100, f"{label} : {d0:.3g}{sep}{unit} en moyenne, {delta:+.3g}{pct} vs habituel {med:.3g}")]
+
+
+def generic_changes(sts, dmap, now, detail=False):
+    """Les capteurs que les règles ci-dessus ne couvrent pas (tension d'une prise, signal Wi-Fi ou Zigbee, CPU du Pi, débit…), hors météo extérieure : moyenne des dernières 24 h comparée
+    à celle des jours précédents, d'après les statistiques horaires de HA (une seule requête, tous les capteurs ; seuls ceux qui ont une state_class en ont)."""
+    typed_energy = {(dmap.get(s["entity_id"]) or {}).get("d") for s in sts if s["entity_id"].startswith("sensor.")
+                    and kind_of(s.get("attributes", {}).get("friendly_name", ""), s.get("attributes", {}).get("unit_of_measurement")) == "energy"} - {None}
+    cands = {}
+    for s in sts:
+        eid, a = s["entity_id"], s.get("attributes", {})
+        unit, name = a.get("unit_of_measurement"), a.get("friendly_name", s["entity_id"])
+        if (not eid.startswith("sensor.") or not unit or a.get("state_class") != "measurement" or summary.is_ghost(s)
+                or kind_of(name, unit) or has_word(norm(name), GENERIC_SKIP) or any(w in norm(name) for w in IGNORE)):
+            continue
+        if unit in ("W", "A") and (dmap.get(eid) or {}).get("d") in typed_energy:
+            continue  # la consommation (kWh) de cette prise le dit déjà
+        cands[eid] = (name, unit)
+    if not cands:
+        return [], 0, 0
+    import hastats
+    end = now.replace(minute=0, second=0, microsecond=0)
+    rows = hastats.statistics(summary.HA, CFG["ha_token"], list(cands), end - timedelta(days=BASE_DAYS + 1), end, "hour")
+    edges = [end.astimezone().replace(tzinfo=None) - timedelta(days=k) for k in range(BASE_DAYS + 2)]
+    msgs, judged, short = [], 0, 0
+    for eid, (name, unit) in cands.items():
+        series = [(t, m) for t, m, _, _ in rows.get(eid, []) if m is not None]
+        days = []
+        for i in range(BASE_DAYS + 1):
+            vals = [m for t, m in series if edges[i + 1] <= t < edges[i]]
+            days.append(sum(vals) / len(vals) if len(vals) >= 12 else None)
+        res = judge_generic(name.split(" - ", 1)[-1], unit, days)
+        if res is None:
+            short += 1
+        else:
+            judged += 1
+            msgs += res
+    msgs.sort(key=lambda m: m[0])
+    if not detail and len(msgs) > GENERIC_MAX:
+        msgs = msgs[:GENERIC_MAX] + [(6.9, f"… et {len(msgs) - GENERIC_MAX} autre(s) variation(s) de capteurs : /changes")]
+    return msgs, judged, short
+
+
 def _read(path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -306,7 +381,7 @@ def event_changes(now):
     return out
 
 
-def collect(skip_names=()):
+def collect(skip_names=(), detail=False):
     """-> (messages triés [(priorité, texte)], nombre de capteurs jugés, nombre sans historique)."""
     now = datetime.now(timezone.utc)
     sts = summary.states()
@@ -316,7 +391,8 @@ def collect(skip_names=()):
     except Exception:
         dmap = {}
     msgs, judged, short = [], 0, 0
-    for step, fn in (("arrêts", lambda: (event_changes(now), 0, 0)), ("capteurs", lambda: sensor_changes(sts, dmap, now)), ("appareils", lambda: (device_changes(cur, dmap, now), 0, 0)),
+    for step, fn in (("arrêts", lambda: (event_changes(now), 0, 0)), ("capteurs", lambda: sensor_changes(sts, dmap, now)),
+                     ("variations", lambda: generic_changes(sts, dmap, now, detail) if GENERIC else ([], 0, 0)), ("appareils", lambda: (device_changes(cur, dmap, now), 0, 0)),
                      ("liaisons", lambda: (link_changes(set(skip_names)), 0, 0)), ("data", lambda: (data_change(now), 0, 0))):
         try:  # chaque volet est indépendant : un échec n'enlève pas les autres
             m, j, s = fn()
@@ -331,10 +407,10 @@ def text(skip_names=(), detail=False, extra=()):
     les batteries et tensions (`extra`, fournis par le résumé), puis les changements vs l'habituel. Une ligne quand il n'y a rien."""
     if not ENABLED:
         return ""
-    msgs, judged, short = collect(skip_names)
+    msgs, judged, short = collect(skip_names, detail)
     msgs = sorted(msgs + list(extra), key=lambda m: m[0])
     if msgs:
-        head = f"🔎 Highlights du jour (vs hier et les {BASE_DAYS} jours précédents, hors pluie et vent)"
+        head = f"🔎 Highlights du jour (vs hier et les {BASE_DAYS} jours précédents, hors météo extérieure)"
         shown = msgs if detail else msgs[:MAX_LINES]
         out = [head] + [f"• {t}" for _, t in shown]
         if len(msgs) > len(shown):
@@ -344,7 +420,7 @@ def text(skip_names=(), detail=False, extra=()):
         return "\n".join(out)
     if judged == 0:
         return f"🔎 Comparaison avec la veille impossible : historique de HA insuffisant ({short} capteur(s) sans {MIN_BASE} jours de relevés)."
-    return f"🔎 Highlights du jour : rien de notable vs hier et les {BASE_DAYS} jours précédents ({judged} capteurs : température, humidité, CO2, bruit, consommation ; appareils ; data 4G)"
+    return f"🔎 Highlights du jour : rien de notable vs hier et les {BASE_DAYS} jours précédents ({judged} capteurs : température, humidité, CO2, bruit, consommation, tensions, signaux, débits… ; appareils ; data 4G)"
 
 
 if __name__ == "__main__":

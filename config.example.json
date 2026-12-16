@@ -89,6 +89,9 @@
     "energy_ratio": 2.0,
     "energy_min_kwh": 0.3,
     "data_ratio": 2.0,
+    "generic": true,
+    "generic_relative": 0.5,
+    "generic_max": 6,
     "max_lines": 14,
     "outdoor_words": ["outdoor"],
     "exclude": []
