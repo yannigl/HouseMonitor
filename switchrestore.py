@@ -135,8 +135,9 @@ def restore(hours, act=True, auto=False):
     for eid, name, kind, gap, back in found:
         key = f"{eid}|{back:%Y-%m-%dT%H:%M:%S}"
         rec = done.get(key, {})
+        gap, back_local = gap.astimezone(), back.astimezone()  # le démarrage du Pi (/proc/stat) et ceux de HA sont en UTC : tout s'affiche en heure locale
         before = f"le redémarrage du Pi de {gap:%d/%m %Hh%M}" if kind == "redémarrage" else f"la coupure de {gap:%d/%m %Hh%M}"
-        when = f"allumée avant {before}, revenue éteinte à {back:%Hh%M}"
+        when = f"allumée avant {before}, revenue éteinte à {back_local:%Hh%M}"
         if rec.get("ok"):
             continue
         if not act:
