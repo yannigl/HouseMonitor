@@ -490,6 +490,9 @@ Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée u
   Journal lisible sans démarrage : **la prise seule** a perdu le courant ; plusieurs prises en même temps sans démarrage de HA : un circuit coupé sans le Pi. Journal illisible : le bot le dit au lieu de deviner (`/coupures debug` montre les champs reçus de HA).
 - **Pi** : le listener écrit un **signe de vie** toutes les 2 minutes (`uptime_beat.json`, `"outages": {"beat_seconds": 120}`) et note, au démarrage, l'arrêt du Pi avec ses heures exactes, **propre** (arrêt demandé) ou **brutal** (coupure de courant, plantage), dans `outages_log.json`
   (90 jours, ignorés par git). Ce suivi n'existe qu'à partir de la mise en service ; avant, seuls le journal de HA et les compteurs des prises renseignent. Sur le Pi : `python3 outages.py [heures]`.
+- **Dates fiables** : un Pi n'a pas d'horloge à pile, elle retarde de plusieurs minutes juste après le démarrage. Un redémarrage se reconnaît donc à l'**identifiant de démarrage** du noyau (pas à une heure), et l'heure du retour n'est notée
+  qu'une fois l'horloge synchronisée (ou après 15 minutes). Un arrêt noté avant ce correctif avec une heure incohérente s'affiche « vers 20h38 (retour non daté) ».
+- **Compteur remis à zéro** : certains compteurs, comme celui de la pompe d'arrosage Wi-Fi, repartent de 0 à chaque démarrage de HA. Ils sont signalés à part (« repère d'un démarrage de HA ») et ne comptent pas comme preuve de coupure ; une prise Zigbee qui perd le courant, elle, revient à sa dernière valeur sauvegardée.
 - Limites : une prise sans compteur d'énergie n'est pas vue ; un compteur qui repart à 0 à chaque coupure est vu aussi, mais une remise à zéro volontaire serait comptée.
 
 ### Prises remises en marche après une coupure (`switchrestore.py`, `/restore`)
