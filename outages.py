@@ -7,6 +7,8 @@ Trois sources :
 • JOURNAL DE HA (/api/logbook) : ses « started » / « stopped », même pour le passé ;
 • COMPTEUR D'ÉNERGIE des prises (kWh / Wh) : une prise qui perd le courant revient à sa dernière valeur sauvegardée (38,39 → 38,36 kWh) : le compteur RECULE.
 La date du retour de la prise est celle du premier relevé qui suit ; HA ne la voit que lorsque Zigbee est reparti, donc après son propre démarrage.
+• SUIVI DE HA : le listener interroge l'API locale de HA toutes les 30 s et note chaque indisponibilité (redémarrage, mise à jour, plantage) avec ses heures ; /graph et le graphique du résumé
+  grisent ces arrêts et coupent les courbes, ainsi que ceux du Pi.
 config.json -> "outages": {"beat_seconds": 120}"""
 import json
 import os
@@ -23,6 +25,7 @@ from switchrestore import boot_time
 BEAT = HERE / "uptime_beat.json"  # {"t": dernier signe de vie, "boot": heure de démarrage du Pi, "clean": arrêt propre}
 LOG = HERE / "outages_log.json"  # [{"down": dernier signe avant l'arrêt, "back": démarrage du Pi, "clean": arrêt demandé ?}]
 EVERY = CFG.get("outages", {}).get("beat_seconds", 120)
+HA_TICK = 30  # s entre deux interrogations de HA
 MIN_DROP_KWH = 0.01  # une baisse plus petite est un arrondi, pas un redémarrage de prise
 
 
@@ -63,26 +66,91 @@ def on_start():
     beat()
 
 
+def _log_event(event):
+    log = _read(LOG, [])
+    log.append(event)
+    cut = time.time() - 90 * 86400
+    _write(LOG, [e for e in log if e.get("back", 0) >= cut])
+
+
+def ha_alive():
+    """HA répond-il (API locale) ? Délai court : on ne bloque pas le listener sur un HA qui démarre."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{summary.HA}/api/", headers=summary.AUTH), timeout=5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def track_ha(state, alive, now):
+    """Une observation de HA ; `state` = {"ok": dernière fois vu en marche, "down": injoignable depuis}. -> événement {"kind": "ha", "down", "back"} au retour, sinon None.
+    Au démarrage du listener HA est souvent encore absent (le Pi vient de démarrer) : cet arrêt-là est déjà noté comme arrêt du Pi, on ne le double pas."""
+    if alive:
+        event = {"kind": "ha", "down": state["ok"], "back": now} if state.get("down") and state.get("ok") is not None else None
+        state["ok"], state["down"] = now, False
+        return event
+    if state.get("ok") is not None:
+        state["down"] = True
+    return None
+
+
 def run():
+    state, last_beat = {"ok": None, "down": False}, 0.0
     while True:
-        time.sleep(EVERY)
-        beat()
+        now = time.time()
+        try:
+            event = track_ha(state, ha_alive(), now)
+            if event:
+                _log_event(event)
+        except Exception as e:
+            print(f"suivi de HA : {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        if now - last_beat >= EVERY:
+            beat()
+            last_beat = now
+        time.sleep(HA_TICK)
 
 
 def start():
     on_start()
     if EVERY > 0:
-        threading.Thread(target=run, daemon=True, name="uptime-beat").start()
+        threading.Thread(target=run, daemon=True, name="uptime-beat").start()  # signe de vie du Pi, et suivi de HA toutes les 30 s
 
 
 def pi_downs(start, end):
     """[(arrêt, retour, propre)] depuis le signe de vie du listener."""
     out = []
     for e in _read(LOG, []):
+        if e.get("kind", "pi") != "pi":
+            continue
         d, b = datetime.fromtimestamp(e["down"], timezone.utc), datetime.fromtimestamp(e["back"], timezone.utc)
         if b >= start and d <= end:
             out.append((d, b, e.get("clean", False)))
     return sorted(out)
+
+
+def ha_downs(start, end):
+    """[(arrêt, retour)] de HA seul (le Pi continuait), d'après le suivi du listener."""
+    out = []
+    for e in _read(LOG, []):
+        if e.get("kind") == "ha":
+            d, b = datetime.fromtimestamp(e["down"], timezone.utc), datetime.fromtimestamp(e["back"], timezone.utc)
+            if b >= start and d <= end:
+                out.append((d, b))
+    return sorted(out)
+
+
+def chart_marks(start, end):
+    """Arrêts à marquer sur un graphique : [(début, fin, "Pi" ou "HA")] en heures locales sans fuseau, fusionnés s'ils se recouvrent.
+    Un arrêt du Pi se prolonge de 2 min 30 : HA ne reprend ses relevés qu'après le démarrage du Pi."""
+    spans = [(d, b + timedelta(seconds=150), "Pi") for d, b, _ in pi_downs(start, end)] + [(d, b, "HA") for d, b in ha_downs(start, end)]
+    merged = []
+    for s, e, k in sorted(spans):
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e), "Pi" if "Pi" in (merged[-1][2], k) else "HA")
+        else:
+            merged.append((s, e, k))
+    return [(s.astimezone().replace(tzinfo=None), e.astimezone().replace(tzinfo=None), k) for s, e, k in merged]
 
 
 def ha_events(start, end):

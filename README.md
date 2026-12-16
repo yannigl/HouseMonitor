@@ -122,6 +122,15 @@ intérieures, pressions absolue et relative) sont deux capteurs, donc deux coule
 - L'image est dessinée par `chart.py` en bibliothèque standard (pas de matplotlib) et envoyée par `/update` au chat d'où la commande est partie. Si le dessin échoue, les valeurs
   passent dans le texte. `python3 summary.py --dry` écrit l'image dans `temperatures.png`.
 
+### Graphiques : les déconnexions et les arrêts se voient
+Un graphique ne doit pas mentir sur ce qu'il n'a pas mesuré. Deux choses y apparaissent désormais :
+- **Capteur déconnecté** : quand HA enregistre « indisponible » pour un capteur, sa courbe **s'interrompt** au lieu de relier les deux côtés du trou (avant, ces relevés étaient ignorés et le trait restait continu).
+- **Arrêt du Pi ou de Home Assistant** : une **bande grisée** traverse tous les graphiques, les courbes sont coupées pendant l'arrêt (aucun relevé n'existe alors, même pour un capteur qui continuait à mesurer), et la légende nomme chaque arrêt :
+  `▒ Pi arrêté le 15/12 20h37-20h44 : pas de relevés`. Cinq minutes sur 24 h ne font que deux pixels : la bande en a toujours au moins trois. Les trois derniers arrêts de la fenêtre sont nommés.
+Les arrêts viennent du suivi du listener (`outages.py`) : le **Pi** par son signe de vie (arrêt noté au redémarrage, à ±2 min près) et **HA seul** par une interrogation de son API locale toutes les 30 s (redémarrage, mise à jour, plantage ; le Pi continuait de tourner).
+Ils sont gardés 90 jours dans `outages_log.json` ; seul ce qui arrive après la mise en service du suivi est connu (le suivi de HA seul est plus récent que celui du Pi), `/coupures` reconstitue en plus le passé avec le journal de HA.
+Même principe pour `/graph` sur toutes les périodes.
+
 ### Graphiques à la demande (`/graph`)
 `/graph` seul rappelle la syntaxe ; `/graph d` renvoie le graphique du résumé du matin (24 h) (température, pression, humidité, une pastille par capteur), sur la période et la grandeur demandées. Autorisé aux membres du groupe.
 - **Période** (`d` = 24 h, comme dans le résumé) : `d` (24 heures), `w` (7 jours), `m` (30 jours), `y` (12 mois) ; `wtd`, `mtd`, `ytd` : depuis lundi, depuis le début du mois, depuis le 1er janvier

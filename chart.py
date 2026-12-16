@@ -205,11 +205,35 @@ def draw_right_axis(c, panel, px, y0, y1, x1):
             c.rect(x - 1, y - 1, x + 1, y + 1, r["color"])
 
 
-def render(panels, start, end):
+def cut_at(points, marks):
+    """Coupe une courbe là où elle enjambe un arrêt (début, fin, …) : la courbe s'interrompt au début de l'arrêt et reprend à sa fin, à la valeur qu'elle aurait (interpolée).
+    Sans cela, l'intervalle sans relevé est comblé par un trait continu."""
+    if not marks or not points:
+        return points
+    out = []
+    for p, q in zip(points, points[1:] + [None]):
+        out.append(p)
+        if q is None or p[1] is None or q[1] is None or q[0] <= p[0]:
+            continue
+        span = (q[0] - p[0]).total_seconds()
+        at = lambda t: p[1] + (q[1] - p[1]) * (t - p[0]).total_seconds() / span
+        for s, e, *_ in sorted(marks):
+            if s < q[0] and e > p[0]:
+                s2, e2 = max(s, p[0]), min(e, q[0])
+                out += [(s2, at(s2)), (s2, None), (e2, at(e2))]
+    return out
+
+
+def render(panels, start, end, marks=None):
     """Plusieurs graphiques les uns sous les autres, sur le même axe de temps.
     `panels` : [{"unit": "°C", "series": [(couleur RVB, [(datetime, valeur), ...], gras, pointillés)], "ref": repère ou None, "clamp": (min, max) ou None}].
+    `marks` : [(début, fin, …)] arrêts du Pi ou de HA : bande grisée sur tous les graphiques, courbes coupées (aucun relevé n'existe pendant ce temps).
     -> octets PNG."""
+    marks = [m for m in (marks or []) if m[1] > start and m[0] < end]
     panels = [p for p in panels if p["series"] or p.get("right")]
+    if marks:  # les courbes s'interrompent pendant l'arrêt
+        panels = [dict(p, series=[(e[0], cut_at(e[1], marks), *e[2:]) for e in p["series"]],
+                       **({"right": dict(p["right"], points=cut_at(p["right"]["points"], marks))} if p.get("right") else {})) for p in panels]
     ph = PANEL_H if len(panels) <= 3 else 250  # quatre graphiques : un peu moins hauts
     height = len(panels) * (ph + PANEL_GAP) + BOTTOM
     c = Canvas(W, height)
@@ -248,6 +272,12 @@ def render(panels, start, end):
             c.rect(x, y0, x, y1, grid)
             if n == len(panels) - 1:
                 c.text(x, y1 + 10, label, anchor="center")
+        for s, e, *_ in marks:  # arrêt du Pi ou de HA : bande grisée (3 pixels au moins : cinq minutes sur 24 h ne font que deux)
+            xa = max(x0, int(px(s)))
+            xb = min(x1, max(int(px(e)), xa + 2))
+            for x in range(xa, xb + 1):
+                for y in range(y0, y1 + 1):
+                    c.blend(x, y, (110, 115, 130), 0.30)
         c.rect(x0, y0, x0, y1, axis)
         c.rect(x0, y1, x1, y1, axis)
         c.rect(x0 + 3, y0 + 2, x0 + 8 + len(panel["unit"]) * 18 + 4, y0 + 30, (255, 255, 255))  # fond blanc : l'unité reste lisible sous une courbe

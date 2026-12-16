@@ -1128,7 +1128,8 @@ def rain_report(ents, hist, dmap, skip_devs, start, end):
     if rate:
         pts = chart_points(hist[rate], start, end)
         out["rate"], out["rate_unit"] = pts, rain[rate][1]
-        top = max(pts[:-1] or pts, key=lambda p: p[1])
+        known = [p for p in pts if p[1] is not None]
+        top = max(known[:-1] or known, key=lambda p: p[1]) if known else (end, 0)
         out["peak"] = top if top[1] > 0 else None
         out.setdefault("dev", (dmap.get(rate) or {}).get("n"))
     month = next((e for e, (n, u) in sorted(rain.items()) if "monthly rain" in norm(n) and not u.endswith("/h") and floats(hist.get(e, []))), None)
@@ -1194,14 +1195,24 @@ def chart_points(series, start, end, max_points=None):
     for st in series:
         try:
             t = ts(st).replace(tzinfo=None)
-            if t < start:  # avant la période : seul le dernier relevé compte (valeur au début), sinon les courbes démarrent par un trait vertical
-                pts = []
-            pts.append((max(t, start), float(st["state"])))
         except (ValueError, KeyError, TypeError):
-            pass  # unavailable / unknown
+            continue
+        try:
+            v = float(st["state"])
+        except (ValueError, KeyError, TypeError):
+            v = None  # unavailable / unknown : le capteur était déconnecté, la courbe s'interrompt au lieu de relier les deux côtés
+        if t < start:  # avant la période : seul le dernier relevé compte (valeur au début), sinon les courbes démarrent par un trait vertical
+            pts = []
+        if v is None and not pts:
+            continue  # pas de trou en tête de courbe
+        pts.append((max(t, start), v))
     if max_points and len(pts) > max_points:
         n = len(pts) // max_points + 1
-        pts = [(pts[i + len(pts[i:i + n]) // 2][0], sum(v for _, v in pts[i:i + n]) / len(pts[i:i + n])) for i in range(0, len(pts), n)]
+
+        def mean(group):
+            vals = [v for _, v in group if v is not None]
+            return sum(vals) / len(vals) if vals else None
+        pts = [(pts[i + len(pts[i:i + n]) // 2][0], mean(pts[i:i + n])) for i in range(0, len(pts), n)]
     if pts:
         pts.append((end, pts[-1][1]))
     return pts
@@ -1244,6 +1255,25 @@ def climate_series(sts, start, end, max_points=None):
             pts[attr] = chart_points(fake, start, end, max_points)
         if pts["current_temperature"] or pts["temperature"]:
             out.append((eid, name, pts["current_temperature"], pts["temperature"]))
+    return out
+
+
+def outage_marks(start, end):
+    """Arrêts du Pi et de HA connus entre `start` et `end` (datetimes locaux sans fuseau) : [(début, fin, "Pi" ou "HA")]. Sans suivi (listener récent), liste vide."""
+    try:
+        import outages  # import tardif : outages importe summary
+        return outages.chart_marks(start.astimezone(timezone.utc), end.astimezone(timezone.utc))
+    except Exception as e:
+        print(f"arrêts du Pi / de HA illisibles : {type(e).__name__}: {e}", file=sys.stderr)
+        return []
+
+
+def marks_legend(marks):
+    """Une ligne de légende par arrêt (les trois derniers) : ce que montre la bande grisée."""
+    out = []
+    for s, e, kind in marks[-3:]:
+        span = f"{s:%Hh%M}-{e:%Hh%M}" if s.date() == e.date() else f"{s:%Hh%M} à {e:%d/%m %Hh%M}"
+        out.append(f"▒ {'Pi' if kind == 'Pi' else 'Home Assistant'} arrêté le {s:%d/%m} {span} : pas de relevés")
     return out
 
 
@@ -1336,9 +1366,10 @@ def attach_chart(text, chart_data, start=None, end=None):
             rain_legend.append(f"{RAIN_NAMES['rate'][0]} {RAIN_NAMES['rate'][1]}{peak}")
         panels.append(panel)
         fallback.append(f"• pluie : {round(rain['total'], 2):g} {rain['unit']} sur la fenêtre")
-    caption = "\n".join(legend + wind_legend + data_legend + rain_legend)[:1000]
+    marks = outage_marks(start, now)
+    caption = "\n".join(legend + wind_legend + data_legend + rain_legend + marks_legend(marks))[:1000]
     try:
-        return text, chart.render(panels, start, now), caption
+        return text, chart.render(panels, start, now, marks), caption
     except Exception as e:
         print(f"graphique impossible : {type(e).__name__}: {e}", file=sys.stderr)
         return text + "\n\n📈 Mesures (graphique indisponible)\n" + "\n".join(fallback), None, ""
@@ -1464,11 +1495,13 @@ def generic_graph(tokens, label, start, now, debug=False):
     panels = [p for p in panels.values() if p["series"]]
     if not panels:
         return f"Aucune mesure pour « {' '.join(tokens)} » dans l'historique de HA sur cette période."
+    marks = outage_marks(start, now)
     try:
-        png = chart.render(panels, start, now)
+        png = chart.render(panels, start, now, marks)
     except Exception as e:
         print(f"graphique impossible : {type(e).__name__}: {e}", file=sys.stderr)
         return "Graphique impossible (voir le journal du listener)."
+    legend += marks_legend(marks)
     head = f"📈 {label} — « {' '.join(tokens)} » : {len(legend)} série(s)" + (" (thermostat : 10 jours au plus)" if climates and use_stats else "")
     if skipped:
         head += f"\n⚠️ {skipped} autre(s) série(s) non tracée(s) (8 couleurs, 4 unités) : précisez le mot"
