@@ -27,7 +27,7 @@ CO2_MEAN, CO2_MAX = C.get("co2_mean", 150.0), C.get("co2_max", 1000.0)
 NOISE = C.get("noise", 6.0)
 EN_RATIO, EN_MIN = C.get("energy_ratio", 2.0), C.get("energy_min_kwh", 0.3)
 DATA_RATIO = C.get("data_ratio", 2.0)
-MAX_LINES = C.get("max_lines", 8)
+MAX_LINES = C.get("max_lines", 14)
 OUTDOOR = [norm(x) for x in C.get("outdoor_words", ["outdoor", "exterieur", "outside"])]
 IGNORE = [norm(x) for x in C.get("exclude", [])]
 SEEN = HERE / "devices_seen.json"  # {"devices": {id: {"n", "first"}}, "gone": {id: {"n", "t"}}} : nouveaux appareils et appareils retirés de HA
@@ -319,21 +319,25 @@ def collect(skip_names=()):
     return sorted(msgs, key=lambda m: m[0]), judged, short
 
 
-def text(skip_names=(), detail=False):
-    """Bloc de fin de résumé : les changements notables, ou une ligne quand il n'y en a pas."""
+def text(skip_names=(), detail=False, extra=()):
+    """Le bloc « Highlights du jour » en tête du résumé : ce qui est arrivé à l'installation (arrêts du Pi et de HA, prises remises en marche), les appareils muets, l'alimentation,
+    les batteries et tensions (`extra`, fournis par le résumé), puis les changements vs l'habituel. Une ligne quand il n'y a rien."""
     if not ENABLED:
         return ""
     msgs, judged, short = collect(skip_names)
-    head = f"🔎 Changements notables vs hier et les {BASE_DAYS} jours précédents (hors pluie et vent)"
+    msgs = sorted(msgs + list(extra), key=lambda m: m[0])
     if msgs:
+        head = f"🔎 Highlights du jour (vs hier et les {BASE_DAYS} jours précédents, hors pluie et vent)"
         shown = msgs if detail else msgs[:MAX_LINES]
         out = [head] + [f"• {t}" for _, t in shown]
         if len(msgs) > len(shown):
             out.append(f"• … et {len(msgs) - len(shown)} autre(s) : /changes")
+        if judged == 0:
+            out.append(f"ℹ️ Comparaison avec la veille impossible : historique de HA insuffisant ({short} capteur(s) sans {MIN_BASE} jours de relevés)")
         return "\n".join(out)
     if judged == 0:
         return f"🔎 Comparaison avec la veille impossible : historique de HA insuffisant ({short} capteur(s) sans {MIN_BASE} jours de relevés)."
-    return f"🔎 Rien de notable vs hier et les {BASE_DAYS} jours précédents ({judged} capteurs : température, humidité, CO2, bruit, consommation ; appareils ; data 4G)"
+    return f"🔎 Highlights du jour : rien de notable vs hier et les {BASE_DAYS} jours précédents ({judged} capteurs : température, humidité, CO2, bruit, consommation ; appareils ; data 4G)"
 
 
 if __name__ == "__main__":

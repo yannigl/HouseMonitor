@@ -265,6 +265,32 @@ def monitored_missing(cur, armed, dmap=None, hours=None):
     return sorted(rows, key=lambda r: r[0].lower())
 
 
+def silent_lines(rows, missing=()):
+    """Les « sans nouvelles » en lignes pour le bloc « Highlights » : un appareil par ligne ; plusieurs muets depuis la même minute (à 5 min près) sont regroupés,
+    c'est le signe d'une même cause : un circuit ou une liaison tombé. `rows` : [(âge en h, nom, dernière nouvelle, id)] ; `missing` : [(nom, raison, dernière fois vu)]."""
+    def short(n):  # « Netatmo Weather station - Garage » -> « Netatmo Garage » (le seul « Garage » se confondrait avec la prise Garage2)
+        parts = n.split(" - ")
+        return f"{parts[0].split()[0]} {parts[-1]}" if len(parts) > 1 else n
+    clusters, cur = [], []
+    for r in sorted(rows, key=lambda r: r[2]):
+        if cur and r[2] - cur[-1][2] > timedelta(minutes=5):
+            clusters.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        clusters.append(cur)
+    out = []
+    for c in reversed(clusters):  # les silences les plus récents d'abord : ce sont les plus actionnables
+        if len(c) >= 2:
+            names = ", ".join(sorted(short(r[1]) for r in c))
+            out.append(f"📴 {len(c)} appareils muets depuis {c[0][2]:%d/%m %Hh%M} ({fmt_age(max(r[0] for r in c))}) : {names}. Même heure : un circuit ou une liaison tombé ?")
+        else:
+            age, name, t, _ = c[0]
+            out.append(f"📴 {short(name)} : muet depuis {t:%d/%m %Hh%M} ({fmt_age(age)})")
+    out += [f"📴 {name} : {reason}" + (f", vue le {t:%d/%m %Hh%M}" if t else "") for name, reason, t in missing]
+    return out
+
+
 def silent_text(rows, missing=()):
     if not rows and not missing:
         return ""
@@ -1010,16 +1036,23 @@ def data_details_text():
     return "\n".join(out)
 
 
-def power_text(reboot=True):
-    """Ligne « alimentation du Pi » : nombre d'alertes de sous-tension sur la fenêtre. Vide si rien n'est lisible
-    (autre machine que le Pi, journal inaccessible). `reboot` : ajoute « Pi redémarré » (sinon c'est le bloc « changements notables » qui le dit, en tête)."""
+def power_text(reboot=True, alert=True):
+    """Lignes d'alimentation du Pi en bas du résumé : « Pi redémarré » (`reboot`) et alertes de sous-tension (`alert`). Quand le bloc « Highlights » les porte en tête,
+    on les retire d'ici pour ne pas les répéter."""
+    r, a = power_parts()
+    return "".join(f"\n\n{x}" for x, on in ((r, reboot), (a, alert)) if x and on)
+
+
+def power_parts():
+    """-> (ligne « Pi redémarré » ou "", ligne « alimentation du Pi » ou ""), sans retour à la ligne en tête. Vides si rien n'est lisible
+    (autre machine que le Pi, journal inaccessible)."""
     try:
         events = undervoltage_events(HOURS)
     except Exception as e:
         print(f"journal du noyau illisible : {type(e).__name__}: {e}", file=sys.stderr)
-        return ""
+        return "", ""
     if events is None:
-        return ""
+        return "", ""
     now_flag = ""
     try:  # état instantané : bit 0 = sous-tension en ce moment, bit 2 = CPU bridé
         v = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=10).stdout
@@ -1033,14 +1066,14 @@ def power_text(reboot=True):
         uptime_h = HOURS
     since = (f" (depuis le démarrage, il y a {uptime_h:.0f} h)" if uptime_h < HOURS else f" sur {HOURS} h")
     reboot = ""
-    if reboot and uptime_h < HOURS:  # le Pi a redémarré dans la fenêtre du résumé (coupure de courant, reboot, mise à jour) : jamais passé sous silence
+    if uptime_h < HOURS:  # le Pi a redémarré dans la fenêtre du résumé (coupure de courant, reboot, mise à jour) : jamais passé sous silence
         booted = datetime.now() - timedelta(hours=uptime_h)
-        reboot = f"\n\n⏻ Pi redémarré à {booted:%Hh%M}{'' if booted.date() == datetime.now().date() else ' hier'} (il y a {uptime_h:.0f} h)"
+        reboot = f"⏻ Pi redémarré à {booted:%Hh%M}{'' if booted.date() == datetime.now().date() else ' hier'} (il y a {uptime_h:.0f} h)"
     if not events:  # pas d'alerte : pas de ligne « alimentation » (sauf sous-tension ou bridage en ce moment)
-        return reboot + (f"\n\n⚡ Alimentation du Pi{now_flag}" if now_flag else "")
+        return reboot, (f"⚡ Alimentation du Pi{now_flag}" if now_flag else "")
     last = datetime.fromtimestamp(events[-1])
-    return (reboot + f"\n\n⚡ Alimentation du Pi : {len(events)} alerte{'s' if len(events) > 1 else ''} de sous-tension{since}, "
-            f"dernière à {last:%Hh%M}{now_flag}\n   → alimentation ou câble à vérifier")
+    return reboot, (f"⚡ Alimentation du Pi : {len(events)} alerte{'s' if len(events) > 1 else ''} de sous-tension{since}, "
+                    f"dernière à {last:%Hh%M}{now_flag}\n   → alimentation ou câble à vérifier")
 
 
 NOT_TEMPERATURE = ("dew", "feels", "windchill", "wind chill", "heat index", "apparent", "rosee")
@@ -1620,7 +1653,10 @@ def build(with_chart=False):
     return build_report(with_chart)[0]
 
 
-def build_report(with_chart=True):
+LAST_HEAD = ""  # le bloc « Highlights » du dernier résumé construit, pour /changes
+
+
+def build_report(with_chart=True, detail=False):
     """-> (texte, png ou None, légende du graphique). Avec `with_chart`, les températures ne sont plus en lignes de texte : un
     graphique les montre toutes (une courbe par capteur), et sa légende donne le minimum, le maximum et la valeur actuelle."""
     sts = states()
@@ -1635,6 +1671,7 @@ def build_report(with_chart=True):
     with_chart = with_chart and CHART
     sections = defaultdict(list)
     skipped = []
+    warn_lines = []  # avertissements du jour (batterie faible, tension anormale) : repris dans les « Highlights » en tête
     dev_lines, absorbed, dmap = [], set(), {}
     silent_rows = []
     try:  # regroupement par appareil : s'il échoue, on retombe sur une ligne par entité
@@ -1646,6 +1683,10 @@ def build_report(with_chart=True):
         dev_lines, absorbed = device_lines(ents, hist, dmap, cur, skip_devs={r[3] for r in silent_rows})
     except Exception as e:
         print(f"regroupement par appareil impossible : {type(e).__name__}: {e}", file=sys.stderr)
+    for l in dev_lines:  # une prise dont la tension sort de la plage normale
+        warn = next((p for p in l.split(" · ") if "⚠️ tension" in p), None)
+        if warn:
+            warn_lines.append(f"⚡ {l.split(' : ', 1)[0]} : " + warn.replace("⚠️ ", "", 1))
     try:  # appareils dont l'intégration ne charge plus, caméras disparues ou indisponibles : signalés en tête
         missing_rows = monitored_missing(cur, armed, dmap)
     except Exception as e:
@@ -1739,6 +1780,8 @@ def build_report(with_chart=True):
             if dom == "sensor":
                 if is_battery(name):
                     line = battery_line(label, unit, series)  # rien au-dessus du seuil, ⚠️ en dessous
+                    if line:
+                        warn_lines.append("🔋 " + (f"{dname} : " if dname else "") + line.replace("⚠️ ", "", 1))
                 elif unit in RATE_BYTES:
                     line = traffic_line(label, unit, series)  # volume (intégrale du débit) et pic, plutôt que la vitesse
                     if line:  # rangé dans la section « Data », pas dans l'appareil
@@ -1824,19 +1867,26 @@ def build_report(with_chart=True):
     for l in dev_lines:
         put(sections["🔌 Switches / lumières"], "• " + l)
     text = f"☀️ Résumé du {datetime.now():%d/%m} (dernières {HOURS} h)"
-    changes_in_head = False
-    try:  # changements notables vs hier et l'habituel (hors pluie et vent), tout en haut ; les appareils déjà signalés « sans nouvelles » n'y sont pas répétés
+    global LAST_HEAD
+    head_block = ""
+    try:  # « Highlights du jour », tout en haut : arrêts du Pi et de HA, appareils muets, alimentation, batteries et tensions, puis les changements vs l'habituel (hors pluie et vent)
         import changes  # import tardif : changes importe summary
-        block = changes.text({r[1] for r in silent_rows} | {r[0] for r in missing_rows})
-        if block:
-            text += f"\n\n{block}"
-            changes_in_head = "⏻" in block  # le redémarrage du Pi est dit en tête : la ligne du bas serait un doublon
+        if changes.ENABLED:
+            extra = [(-0.8, l) for l in silent_lines(silent_rows, missing_rows)] + [(0.5, w) for w in warn_lines]
+            alert = power_parts()[1]
+            if alert:
+                extra.append((-0.7, alert.replace("\n   → ", " : ")))
+            head_block = changes.text({r[1] for r in silent_rows} | {r[0] for r in missing_rows}, detail=detail, extra=extra)
+            text += f"\n\n{head_block}"
     except Exception as e:
-        print(f"changements notables impossibles : {type(e).__name__}: {e}", file=sys.stderr)
-    try:  # appareils de mesure silencieux : en tête, pour qu'on ne les prenne pas pour des valeurs « stables »
-        text += silent_text(silent_rows, missing_rows)
-    except Exception as e:
-        print(f"avertissement « sans nouvelles » impossible : {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"highlights impossibles : {type(e).__name__}: {e}", file=sys.stderr)
+        head_block = ""
+    LAST_HEAD = head_block
+    if not head_block:  # sans le bloc du haut (désactivé ou en échec) : les appareils muets restent en tête, comme avant
+        try:
+            text += silent_text(silent_rows, missing_rows)
+        except Exception as e:
+            print(f"avertissement « sans nouvelles » impossible : {type(e).__name__}: {e}", file=sys.stderr)
     for key in ("📈 Capteurs", "🚨 Alertes", "🔌 Switches / lumières", DET):  # ordre fixe
         body = lines_of(sections.get(key, []))
         if key == DET:
@@ -1870,7 +1920,7 @@ def build_report(with_chart=True):
         chart_data["rain"] = rain
     if chart_data and (any(chart_data[m] for m in CHART_METRICS) or chart_data.get("rain")):
         text, png, caption = attach_chart(text, chart_data)
-    return text + power_text(reboot=not changes_in_head), png, caption
+    return text + power_text(reboot="⏻" not in head_block, alert=not head_block), png, caption
 
 
 def _chats(owner_only, also):

@@ -467,9 +467,16 @@ après un reboot l'heure peut être fausse jusqu'à la synchro réseau.
   port 443. Sans cela, les détections ne sont visibles que dans l'appli Netatmo.
 - `403 Forbidden` du flux vidéo local : recharger l'intégration Netatmo.
 
-### Changements notables vs hier (`changes.py`, `/changes`)
-**En tête** du résumé du matin, juste sous le titre et avant « Sans nouvelles », un bloc dit si la journée sort de l'ordinaire, **hors pluie et vent** ; `/changes` (tous les membres) donne le même bloc sans limite de lignes. Tout est calculé **sur le Pi, avec l'historique de HA** : aucune donnée ne sort, aucun service externe.
-Chaque jour de 24 h est réduit à quelques chiffres, et le dernier jour est jugé contre l'**habituel** (médiane des 7 jours précédents), pas seulement contre la veille : un écart n'est signalé que s'il dépasse un **seuil absolu** ET la **variation normale du capteur** (3 écarts absolus médians).
+### Highlights du jour (`changes.py`, `/changes`)
+**En tête** du résumé du matin, juste sous le titre, un bloc « 🔎 Highlights du jour » rassemble ce qu'il faut savoir d'abord, par ordre d'importance. `/changes` (tous les membres) donne le même bloc sans limite de lignes ; le détail reste dans les sections du résumé.
+- **L'installation elle-même** : `⏻` arrêt du Pi (propre ou brutal, heures du suivi du listener), `🔄` redémarrage de Home Assistant seul, `↩️` prises remises en marche automatiquement.
+- **Appareils muets** (ex. « Sans nouvelles ») : `📴` un par ligne ; plusieurs muets **depuis la même minute** (à 5 min près) sont regroupés : `📴 3 appareils muets depuis 15/12 20h44 (11 h) : Netatmo Garage, Switch Abri, Switch Garage2. Même heure : un circuit ou une liaison tombé ?`
+  Les silences les plus récents d'abord. Une caméra ou un appareil dont l'intégration ne charge plus y figure aussi.
+- **Alimentation du Pi** (sous-tension), `🔋` **batteries faibles** (30 % ou moins, `battery_warn`), `⚡` **tension d'une prise hors plage** (`voltage_range`).
+- **Changements vs l'habituel**, hors pluie et vent : détaillés ci-dessous.
+Sans rien de notable : une ligne « Highlights du jour : rien de notable… ». Le bloc se désactive avec `"changes": {"enabled": false}` : le « Sans nouvelles » et les lignes d'alimentation reprennent leur place d'avant.
+
+**Changements vs l'habituel.** Chaque jour de 24 h est réduit à quelques chiffres, et le dernier jour est jugé contre l'**habituel** (médiane des 7 jours précédents), pas seulement contre la veille : un écart n'est signalé que s'il dépasse un **seuil absolu** ET la **variation normale du capteur** (3 écarts absolus médians).
 Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée un peu plus froide que la veille non.
 - **Température et humidité intérieures** : moyenne (seuils 3 °C et 10 points) et amplitude de la journée (le capteur dont le nom contient `outdoor` est ignoré, `changes.outdoor_words`).
 - **CO2** (lissé comme dans le résumé) : pic au-dessus de 1000 ppm, ou moyenne plus haute de 150 ppm. **Bruit** (dB) : moyenne plus haute de 6 dB, ou pics nettement plus forts : « présence ? ».
