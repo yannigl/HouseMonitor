@@ -474,11 +474,11 @@ après un reboot l'heure peut être fausse jusqu'à la synchro réseau.
   `🔄` redémarrage de Home Assistant seul, `↩️` prises remises en marche automatiquement.
 - **Alertes** : `🚨` détecteurs de mouvement, caméras, bac plein du Roomba… les quatre capteurs les plus chargés (nombre d'alertes et dernière heure) puis « … et N autres » ; le détail reste dans la section « Alertes ». Le filtre `min_alerts` s'applique toujours
   (un capteur « connectivity » à moins de 3 alertes n'est pas signalé).
-- **Appareils muets** (ex. « Sans nouvelles ») : `📴` un par ligne ; plusieurs muets **depuis la même minute** (à 5 min près) sont regroupés : `📴 3 appareils muets depuis 15/12 20h44 (11 h) : Netatmo Garage, Switch Abri, Switch Garage2. Même heure : un circuit ou une liaison tombé ?`
-  Les silences les plus récents d'abord. Une caméra ou un appareil dont l'intégration ne charge plus y figure aussi.
+- **Déconnexions et reconnexions depuis la veille** : `📴` un appareil dont la disponibilité tombe (plus de 90 % la veille, 60 % ou moins sur les dernières 24 h), `📶` un appareil qui revient. Trois appareils ou plus qui changent ensemble sont regroupés :
+  `📴 3 appareils déconnectés depuis la veille : Netatmo Garage, Switch Abri, Switch Garage2 (…) : même cause ?`. Les appareils **muets depuis plusieurs jours** ne sont pas un changement : ils ne figurent pas ici mais dans leur section.
 - **Alimentation du Pi** (sous-tension), `🔋` **batteries faibles** (30 % ou moins, `battery_warn`), `⚡` **tension d'une prise hors plage** (`voltage_range`).
 - **Changements vs l'habituel** sur **tous** les paramètres sauf la météo extérieure : détaillés ci-dessous.
-Sans rien de notable : une ligne « Highlights du jour : rien de notable… ». Le bloc se désactive avec `"changes": {"enabled": false}` : le « Sans nouvelles » et les lignes d'alimentation reprennent leur place d'avant.
+La section « ⚠️ Sans nouvelles » (tous les appareils muets, avec l'heure de leur dernière nouvelle, et les caméras ou appareils dont l'intégration ne charge plus) **reste telle quelle, juste sous les highlights**. Sans rien de notable : une ligne « Highlights du jour : rien de notable… ». Le bloc se désactive avec `"changes": {"enabled": false}` : les lignes d'alimentation reprennent leur place d'avant (le « Sans nouvelles » n'a pas bougé).
 
 **Changements vs l'habituel.** Chaque jour de 24 h est réduit à quelques chiffres, et le dernier jour est jugé contre l'**habituel** (médiane des 7 jours précédents), pas seulement contre la veille : un écart n'est signalé que s'il dépasse un **seuil absolu** ET la **variation normale du capteur** (3 écarts absolus médians).
 Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée un peu plus froide que la veille non.

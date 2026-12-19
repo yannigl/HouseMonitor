@@ -265,32 +265,6 @@ def monitored_missing(cur, armed, dmap=None, hours=None):
     return sorted(rows, key=lambda r: r[0].lower())
 
 
-def silent_lines(rows, missing=()):
-    """Les « sans nouvelles » en lignes pour le bloc « Highlights » : un appareil par ligne ; plusieurs muets depuis la même minute (à 5 min près) sont regroupés,
-    c'est le signe d'une même cause : un circuit ou une liaison tombé. `rows` : [(âge en h, nom, dernière nouvelle, id)] ; `missing` : [(nom, raison, dernière fois vu)]."""
-    def short(n):  # « Netatmo Weather station - Garage » -> « Netatmo Garage » (le seul « Garage » se confondrait avec la prise Garage2)
-        parts = n.split(" - ")
-        return f"{parts[0].split()[0]} {parts[-1]}" if len(parts) > 1 else n
-    clusters, cur = [], []
-    for r in sorted(rows, key=lambda r: r[2]):
-        if cur and r[2] - cur[-1][2] > timedelta(minutes=5):
-            clusters.append(cur)
-            cur = []
-        cur.append(r)
-    if cur:
-        clusters.append(cur)
-    out = []
-    for c in reversed(clusters):  # les silences les plus récents d'abord : ce sont les plus actionnables
-        if len(c) >= 2:
-            names = ", ".join(sorted(short(r[1]) for r in c))
-            out.append(f"📴 {len(c)} appareils muets depuis {c[0][2]:%d/%m %Hh%M} ({fmt_age(max(r[0] for r in c))}) : {names}. Même heure : un circuit ou une liaison tombé ?")
-        else:
-            age, name, t, _ = c[0]
-            out.append(f"📴 {short(name)} : muet depuis {t:%d/%m %Hh%M} ({fmt_age(age)})")
-    out += [f"📴 {name} : {reason}" + (f", vue le {t:%d/%m %Hh%M}" if t else "") for name, reason, t in missing]
-    return out
-
-
 def silent_text(rows, missing=()):
     if not rows and not missing:
         return ""
@@ -1872,10 +1846,11 @@ def build_report(with_chart=True, detail=False):
     text = f"☀️ Résumé du {datetime.now():%d/%m} (dernières {HOURS} h)"
     global LAST_HEAD
     head_block = ""
-    try:  # « Highlights du jour », tout en haut : arrêts du Pi et de HA, appareils muets, alimentation, batteries et tensions, puis les changements vs l'habituel (hors pluie et vent)
+    try:  # « Highlights du jour », tout en haut : arrêts du Pi et de HA, alertes, alimentation, batteries et tensions, puis les CHANGEMENTS vs la veille et l'habituel (hors météo extérieure).
+        # Les appareils muets (état) ne sont pas ici : ils gardent leur section « Sans nouvelles » ; seules leurs déconnexions et reconnexions depuis la veille remontent.
         import changes  # import tardif : changes importe summary
         if changes.ENABLED:
-            extra = [(-0.8, l) for l in silent_lines(silent_rows, missing_rows)] + [(0.5, w) for w in warn_lines]
+            extra = [(0.5, w) for w in warn_lines]
             top = sorted(alert_hl, key=lambda a: -a[0])
             extra += [(-0.9, f"🚨 {t}") for _, t in top[:4]]  # les plus chargées d'abord ; le détail est dans la section « Alertes »
             if len(top) > 4:
@@ -1883,17 +1858,16 @@ def build_report(with_chart=True, detail=False):
             alert = power_parts()[1]
             if alert:
                 extra.append((-0.7, alert.replace("\n   → ", " : ")))
-            head_block = changes.text({r[1] for r in silent_rows} | {r[0] for r in missing_rows}, detail=detail, extra=extra)
+            head_block = changes.text((), detail=detail, extra=extra)
             text += f"\n\n{head_block}"
     except Exception as e:
         print(f"highlights impossibles : {type(e).__name__}: {e}", file=sys.stderr)
         head_block = ""
     LAST_HEAD = head_block
-    if not head_block:  # sans le bloc du haut (désactivé ou en échec) : les appareils muets restent en tête, comme avant
-        try:
-            text += silent_text(silent_rows, missing_rows)
-        except Exception as e:
-            print(f"avertissement « sans nouvelles » impossible : {type(e).__name__}: {e}", file=sys.stderr)
+    try:  # appareils de mesure muets : leur section, juste sous les highlights, pour qu'on ne les prenne pas pour des valeurs « stables »
+        text += silent_text(silent_rows, missing_rows)
+    except Exception as e:
+        print(f"avertissement « sans nouvelles » impossible : {type(e).__name__}: {e}", file=sys.stderr)
     for key in ("📈 Capteurs", "🚨 Alertes", "🔌 Switches / lumières", DET):  # ordre fixe
         body = lines_of(sections.get(key, []))
         if key == DET:

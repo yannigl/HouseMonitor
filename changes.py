@@ -304,21 +304,35 @@ def device_changes(cur, dmap, now):
     return msgs
 
 
-def link_changes(skip):
-    """Appareils déconnectés ou reconnectés depuis la veille (disponibilité des dernières 24 h comparée à celle des 24 h d'avant)."""
+def short_name(n):
+    """« Netatmo Weather station - Garage » -> « Netatmo Garage » (le seul « Garage » se confondrait avec la prise Garage2)."""
+    parts = n.split(" - ")
+    return f"{parts[0].split()[0]} {parts[-1]}" if len(parts) > 1 else n
+
+
+def link_changes(skip=()):
+    """Appareils DÉCONNECTÉS ou RECONNECTÉS depuis la veille : la disponibilité des dernières 24 h comparée à celle des 24 h d'avant. Un appareil muet depuis des jours n'est pas un changement : il reste
+    dans la section « Sans nouvelles » du résumé. Trois appareils ou plus qui changent ensemble sont regroupés en une ligne (même cause probable)."""
     import availability
     a24, a48 = availability.compute(24), availability.compute(48)
-    out = []
+    lost, back = [], []
     for name, r in a24.items():
         r48 = a48.get(name)
         if not r48 or name in skip:
             continue
         p0, p1 = r["pct"], 2 * r48["pct"] - r["pct"]  # disponibilité d'aujourd'hui et de la veille (24 à 48 h)
-        short = name.rsplit(" - ", 1)[-1]
         if p1 >= 90 and p0 <= 60:
-            out.append((0, f"📴 {short} : déconnecté, disponible {p0:.0f} % des dernières 24 h contre {p1:.0f} % la veille"))
+            lost.append((name, p0, p1))
         elif p0 >= 90 and p1 <= 50:
-            out.append((0, f"📶 {short} : reconnecté, disponible {p0:.0f} % des dernières 24 h contre {p1:.0f} % la veille"))
+            back.append((name, p0, p1))
+    out = []
+    for group, icon, word in ((lost, "📴", "déconnecté"), (back, "📶", "reconnecté")):
+        if len(group) >= 3:
+            lows = sorted(p for _, p, _ in group)
+            out.append((0, f"{icon} {len(group)} appareils {word}s depuis la veille : {', '.join(sorted(short_name(n) for n, _, _ in group))} "
+                           f"(disponibles {lows[0]:.0f} à {lows[-1]:.0f} % des dernières 24 h, contre au moins {min(100, min(p for _, _, p in group)):.0f} % la veille) : même cause ?"))
+        else:
+            out += [(0, f"{icon} {short_name(n)} : {word}, disponible {p0:.0f} % des dernières 24 h contre {p1:.0f} % la veille") for n, p0, p1 in group]
     return out
 
 
