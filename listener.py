@@ -20,6 +20,7 @@ Commandes (depuis le chat configuré uniquement) :
   /stop ping   | /start ping   heartbeat Healthchecks
   /stop monitor| /start monitor résumé du matin
   /shutdown                    éteint le Pi après confirmation (/shutdown confirm), alias : /stop pi
+  /diag [mot]                  diagnostic à distance d'une intégration ou d'un appareil de HA (netatmo par défaut) : intégration, registre, états, journal
   /changes                     les « Highlights du jour » du résumé, sans limite de lignes
   /coupures [heures] | debug   reconstitue les arrêts du Pi / de HA et les prises redémarrées : coupure générale ou prise seule ?
   /restore [heures] | list     remet en marche les prises allumées avant une coupure et revenues éteintes (list : sans rien actionner)
@@ -48,6 +49,7 @@ import smsfwd
 import sound
 import changes
 import control
+import diag
 import exportdata
 import hacontrol
 import heating
@@ -135,6 +137,7 @@ COMMANDS = [
     ("data", "Data 4G : script et Pi — /data reset : remise à zéro"),
     ("list", "Appareils HA regroupés — /list <mot> : détail, /list all : toutes les entités"),
     ("update", "Le résumé du matin, maintenant — /update all : tout, /update <mot> : ce qui contient le mot"),
+    ("diag", "Diagnostic d'un appareil ou d'une intégration qui a disparu : /diag [mot], ex. /diag thermostat (administrateurs)"),
     ("changes", "Highlights du jour : arrêts, appareils muets, alimentation, batteries, et changements vs hier et l'habituel (hors pluie et vent)"),
     ("coupures", "Coupures de courant : arrêts du Pi et de HA, prises redémarrées, coupure générale ou prise seule — /coupures [heures] (administrateurs)"),
     ("restore", "Rallumer les prises qui étaient allumées avant une coupure : /restore [heures] · /restore list (administrateurs)"),
@@ -590,6 +593,8 @@ def handle(text, st, role="admin", chat_id=None):
                     print(f"/export KO : {type(e).__name__}: {e}", file=sys.stderr, flush=True)
                     tg.reply(f"❌ Export impossible : {type(e).__name__}: {e}", chat_id=target)
             return "📄 Je prépare l'export…", export_after
+        if cmd == "/diag":
+            return diag.report(" ".join(args) or "netatmo")  # « netatmo », ou « netatmo thermostat » pour viser un appareil
         if cmd == "/changes":  # le bloc « Highlights » du résumé, sans plafond de lignes (construit comme /update, sans le graphique)
             summary.build_report(False, detail=True)
             return summary.LAST_HEAD or "Le bloc « Highlights » est désactivé (changes.enabled)."

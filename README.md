@@ -498,6 +498,15 @@ Un salon à 12 °C alors qu'il est d'habitude à 19 °C ressort ; une journée u
 - Les capteurs sont reconnus par leur unité et leur nom (`Noise` en dB, `Carbon dioxide` en ppm, `Humidity` en %, un compteur en kWh, Wh ou MWh). Un capteur au nom inhabituel n'est pas jugé : `/changes` ne le mentionnera pas.
 - Pas d'intelligence artificielle ici : ce sont des statistiques simples, reproductibles, qui marchent hors ligne. Une analyse en langage naturel (corrélations, explications) pourrait s'ajouter plus tard sur un serveur, en lui envoyant le texte du résumé (quelques ko par jour) plutôt qu'en faisant parler le Pi à une API.
 
+### Un appareil a disparu ? (`/diag`)
+`/diag [mot]` (administrateurs) dit **pourquoi** un appareil ou une intégration de Home Assistant n'apparaît plus, sans accès à l'interface de HA et sans rien modifier. Le premier mot désigne l'intégration (`netatmo` par défaut), les suivants affinent l'appareil :
+`/diag`, `/diag netatmo thermostat`, `/diag tuya`.
+- **Intégration** : chargée, en nouvelle tentative (service injoignable) ou en erreur, avec la raison donnée par HA.
+- **Registre des appareils de HA** : l'appareil existe-t-il encore, est-il **désactivé** (par l'intégration ou par vous), ses entités sont-elles en marche, **fantômes** (connues mais plus fournies), masquées, désactivées ou absentes ? Les entités `climate.*` sont détaillées.
+- **Journal de HA** : les dernières lignes d'erreur qui mentionnent le mot (jeton expiré, limite d'API 429, délai dépassé) ; si l'API du journal est refusée, la commande `docker logs` à lancer sur le Pi est donnée.
+- Et une **piste** par cas : désactivé (où le réactiver), connu mais plus fourni par le service (droits, maison ou jeton à comparer avec l'application du fabricant), absent du registre (supprimé ou jamais renvoyé), intégration non chargée (`/restart netatmo`).
+Les autres commandes qui aident à distance : `/list <mot>`, `/state <mot>`, `/stale` (les fantômes y sont marqués 👻), `/restart netatmo` (recharge et donne l'état), `/coupures`.
+
 ### Coupure générale ou prise seule ? (`/coupures`)
 `/coupures [heures]` (administrateurs ; 48 h par défaut, 240 au plus) reconstitue ce qui s'est passé et conclut pour chaque prise redémarrée :
 - **Prises** : une prise qui perd le courant revient à sa dernière valeur sauvegardée, donc son **compteur d'énergie recule** (38,39 → 38,36 kWh) ; c'est la signature utilisée (baisse d'au moins 0,01 kWh), pour les prises qui mesurent l'énergie.
