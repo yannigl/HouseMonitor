@@ -77,10 +77,29 @@ def report(query="netatmo"):
               or any(word in norm(e["entity_id"] + " " + str(e.get("platform") or "")) for e in by_dev.get(d["id"], []))]
     family = [(d, e) for d, e in family if not d.get("disabled_by") and e]
     family_up = sum(1 for _, e in family if up(e))
+    by_id = {d["id"]: d for d in devices}
+
+    def root(d):
+        seen = set()
+        while d.get("via_device_id") in by_id and d["id"] not in seen:
+            seen.add(d["id"])
+            d = by_id[d["via_device_id"]]
+        return d
+    homes = {}
+    for d in devices:
+        if word in norm(" ".join(str(d.get(k) or "") for k in ("name", "name_by_user", "manufacturer", "model"))) or any(word in norm(e["entity_id"]) for e in by_dev.get(d["id"], [])):
+            r = root(d)
+            homes.setdefault(r["id"], (r, []))[1].append(d)
     if len(words) > 1:
         out.append(f"📊 Ensemble « {word} » : {family_up} appareil(s) sur {len(family)} ont au moins une entité en marche")
+    if any(len(v[1]) > 1 for v in homes.values()):  # les appareils groupés par maison, d'après les liens entre appareils de HA
+        out.append("🏠 Maisons vues par HA :")
+        for r, members in sorted(homes.values(), key=lambda v: (v[0].get("name_by_user") or v[0].get("name") or "").lower()):
+            rn = r.get("name_by_user") or r.get("name") or r["id"][:8]
+            kids = [m.get("name_by_user") or m.get("name") or m["id"][:8] for m in members if m["id"] != r["id"]]
+            out.append(f"   {rn}{' ⛔' if r.get('disabled_by') else ''} : " + (", ".join(sorted(kids)) if kids else "(aucun autre appareil)"))
     out.append(f"📋 Registre : {len(mine)} appareil(s) correspondant à « {shown_query} »")
-    for d, ents in sorted(mine, key=lambda m: (m[0].get("name_by_user") or m[0].get("name") or "").lower())[:12]:
+    for d, ents in sorted(mine, key=lambda m: (m[0].get("name_by_user") or m[0].get("name") or "").lower())[:16]:
         name = d.get("name_by_user") or d.get("name") or d["id"][:8]
         status = "⛔ désactivé par " + ("vous" if d["disabled_by"] == "user" else "l'intégration" if d["disabled_by"] == "integration" else str(d["disabled_by"])) if d.get("disabled_by") else "actif"
         off = [e for e in ents if e.get("disabled_by")]
@@ -98,14 +117,16 @@ def report(query="netatmo"):
                 out.append(f"   {e['entity_id']} : " + ("désactivée (" + str(e["disabled_by"]) + ")" if e.get("disabled_by") else f"{s['state']}" + (" 👻 fantôme" if s.get("attributes", {}).get("restored") else "") if s else "aucun état"))
         if d.get("disabled_by"):
             hints.append(f"« {name} » est désactivé ({d['disabled_by']}) : le réactiver dans Home Assistant, Paramètres, Appareils et services, Netatmo, appareils désactivés")
+        elif ents and not alive and loaded and d.get("model") == "Home":
+            hints.append(f"la MAISON « {name} » n'est plus fournie du tout par Netatmo à cette autorisation (ses relais et thermostats en dépendent) : ce n'est donc pas un thermostat isolé, mais la maison entière")
         elif ents and not alive and loaded:
             hints.append(f"« {name} » est connu de HA mais l'intégration, pourtant chargée, ne le fournit plus : Netatmo ne le renvoie plus à ce compte (maison retirée ou droits modifiés) ou sa clé d'accès a expiré ; à comparer avec l'application Netatmo")
             if family_up == 0 and family:
                 hints.append(f"aucun appareil « {word} » ne répond, pas seulement celui-ci : c'est la connexion ou le jeton qui est en cause, pas l'appareil")
             elif family_up:
                 hints.append(f"le reste de « {word} » marche ({family_up} appareil(s)) : le problème est propre à ce type d'appareil, typiquement une autorisation manquante (thermostats), pas la connexion")
-    if len(mine) > 12:
-        out.append(f"• … et {len(mine) - 12} autre(s) : précisez avec un mot de plus")
+    if len(mine) > 16:
+        out.append(f"• … et {len(mine) - 16} autre(s) : précisez avec un mot de plus")
     if not mine:
         hints.append(f"aucun appareil « {shown_query} » dans le registre de HA : il a été supprimé de HA (à la main, ou par un rechargement qui ne le retrouve plus). Le recréer demande de recharger l'intégration (/restart {word}) ; "
                      "s'il ne revient pas, le service ne le renvoie pas à ce compte : à comparer avec son application")

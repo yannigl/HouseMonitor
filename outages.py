@@ -319,7 +319,8 @@ def report(hours=48.0, debug=False):
     lines = [f"🔌 Coupures, {hours:g} dernières heures"]
     lines.append("\n🖥 Pi et Home Assistant")
     for d, b, clean in downs:
-        lines.append(f"• Pi arrêté {_span(d, b)}" + (f" ({int((b - d).total_seconds() // 60)} min)" if b > d else "") + " : " + ("arrêt demandé" if clean else "brutal, coupure de courant ou plantage"))
+        mins = int((b - d).total_seconds() // 60)  # l'arrêt est daté au dernier signe de vie (toutes les 2 min) : la durée est un minimum
+        lines.append(f"• Pi arrêté {_span(d, b)}" + (f" ({mins} min)" if mins >= 1 else " (moins d'une minute)" if b > d else "") + " : " + ("arrêt demandé" if clean else "brutal, coupure de courant ou plantage"))
     for t in ha["started"]:
         lines.append(f"• HA démarré à {_h(t)}" + (" (arrêt propre avant)" if any(0 <= (t - s).total_seconds() <= 900 for s in ha["stopped"]) else ""))
     if not downs and not ha["started"]:
