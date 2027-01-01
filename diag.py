@@ -47,6 +47,9 @@ def report(query="netatmo"):
             state = en.get("state")
             loaded = state == "loaded" if loaded is None else loaded and state == "loaded"
             out.append(f"🔌 {en.get('title') or word} : {hacontrol.STATES.get(state, state)}" + (f"\n   raison : {en['reason']}" if en.get("reason") else ""))
+            if "cloud" in norm(en.get("title")):
+                hints.append("cette connexion passe par le lien Home Assistant Cloud (Nabu Casa) : son quota d'API Netatmo est partagé avec d'autres installations et la documentation de HA recommande plutôt "
+                             "un compte développeur Netatmo personnel (identifiants d'application dans HA). Sans accès HTTPS sur le port 443, le webhook ne s'enregistre pas et Netatmo n'est interrogé que périodiquement")
             if state in ("setup_retry", "setup_error", "not_loaded"):
                 hints.append("l'intégration n'est pas chargée : /restart netatmo la recharge ; une erreur d'authentification demande de la reconnecter dans Home Assistant (Paramètres, Appareils et services)")
     except Exception as e:
@@ -69,6 +72,13 @@ def report(query="netatmo"):
         if all(w in blob for w in words):
             mine.append((d, ents))
     live = {s["entity_id"]: s for s in summary.states()}
+    up = lambda ents: [e for e in ents if e["entity_id"] in live and not live[e["entity_id"]].get("attributes", {}).get("restored") and live[e["entity_id"]]["state"] != "unavailable"]
+    family = [(d, by_dev.get(d["id"], [])) for d in devices if word in norm(" ".join(str(d.get(k) or "") for k in ("name", "name_by_user", "manufacturer", "model")))
+              or any(word in norm(e["entity_id"] + " " + str(e.get("platform") or "")) for e in by_dev.get(d["id"], []))]
+    family = [(d, e) for d, e in family if not d.get("disabled_by") and e]
+    family_up = sum(1 for _, e in family if up(e))
+    if len(words) > 1:
+        out.append(f"📊 Ensemble « {word} » : {family_up} appareil(s) sur {len(family)} ont au moins une entité en marche")
     out.append(f"📋 Registre : {len(mine)} appareil(s) correspondant à « {shown_query} »")
     for d, ents in sorted(mine, key=lambda m: (m[0].get("name_by_user") or m[0].get("name") or "").lower())[:12]:
         name = d.get("name_by_user") or d.get("name") or d["id"][:8]
@@ -90,6 +100,10 @@ def report(query="netatmo"):
             hints.append(f"« {name} » est désactivé ({d['disabled_by']}) : le réactiver dans Home Assistant, Paramètres, Appareils et services, Netatmo, appareils désactivés")
         elif ents and not alive and loaded:
             hints.append(f"« {name} » est connu de HA mais l'intégration, pourtant chargée, ne le fournit plus : Netatmo ne le renvoie plus à ce compte (maison retirée ou droits modifiés) ou sa clé d'accès a expiré ; à comparer avec l'application Netatmo")
+            if family_up == 0 and family:
+                hints.append(f"aucun appareil « {word} » ne répond, pas seulement celui-ci : c'est la connexion ou le jeton qui est en cause, pas l'appareil")
+            elif family_up:
+                hints.append(f"le reste de « {word} » marche ({family_up} appareil(s)) : le problème est propre à ce type d'appareil, typiquement une autorisation manquante (thermostats), pas la connexion")
     if len(mine) > 12:
         out.append(f"• … et {len(mine) - 12} autre(s) : précisez avec un mot de plus")
     if not mine:
