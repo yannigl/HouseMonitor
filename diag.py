@@ -77,6 +77,10 @@ def report(query="netatmo"):
               or any(word in norm(e["entity_id"] + " " + str(e.get("platform") or "")) for e in by_dev.get(d["id"], []))]
     family = [(d, e) for d, e in family if not d.get("disabled_by") and e]
     family_up = sum(1 for _, e in family if up(e))
+    is_ghost = lambda e: e["entity_id"] in live and live[e["entity_id"]].get("attributes", {}).get("restored")
+    is_wait = lambda e: e["entity_id"] in live and not live[e["entity_id"]].get("attributes", {}).get("restored") and live[e["entity_id"]]["state"] == "unavailable"
+    family_wait = sum(1 for _, e in family if not up(e) and any(is_wait(x) for x in e))
+    family_ghost = sum(1 for _, e in family if not up(e) and not any(is_wait(x) for x in e) and any(is_ghost(x) for x in e))
     by_id = {d["id"]: d for d in devices}
 
     def root(d):
@@ -90,8 +94,11 @@ def report(query="netatmo"):
         if word in norm(" ".join(str(d.get(k) or "") for k in ("name", "name_by_user", "manufacturer", "model"))) or any(word in norm(e["entity_id"]) for e in by_dev.get(d["id"], [])):
             r = root(d)
             homes.setdefault(r["id"], (r, []))[1].append(d)
-    if len(words) > 1:
-        out.append(f"📊 Ensemble « {word} » : {family_up} appareil(s) sur {len(family)} ont au moins une entité en marche")
+    out.append(f"📊 Ensemble « {word} » : {family_up} appareil(s) sur {len(family)} en marche"
+               + (f", {family_wait} en attente de données (fournis par l'intégration mais indisponibles)" if family_wait else "")
+               + (f", {family_ghost} fantôme(s) (plus fournis du tout)" if family_ghost else ""))
+    if family_wait and not family_up:
+        hints.append(f"aucun appareil « {word} » n'a encore de données mais {family_wait} sont bien fournis par l'intégration : juste après un rechargement, Netatmo est interrogé peu à peu ; refaire /diag dans 10 minutes avant de conclure")
     if any(len(v[1]) > 1 for v in homes.values()):  # les appareils groupés par maison, d'après les liens entre appareils de HA
         out.append("🏠 Maisons vues par HA :")
         for r, members in sorted(homes.values(), key=lambda v: (v[0].get("name_by_user") or v[0].get("name") or "").lower()):
@@ -107,8 +114,9 @@ def report(query="netatmo"):
         alive = [e for e in ents if e["entity_id"] in live and not live[e["entity_id"]].get("attributes", {}).get("restored") and live[e["entity_id"]]["state"] != "unavailable"]
         ghost = [e for e in ents if e["entity_id"] in live and live[e["entity_id"]].get("attributes", {}).get("restored")]
         gone = [e for e in ents if not e.get("disabled_by") and e["entity_id"] not in live]
+        wait = [e for e in ents if is_wait(e)]
         line = f"• {name}" + (f" ({d['model']})" if d.get("model") else "") + f" : {status}, {len(ents)} entité(s) : {len(alive)} en marche"
-        for n, label in ((len(ghost), "fantôme(s)"), (len(off), "désactivée(s)"), (len(hid), "masquée(s)"), (len(gone), "absente(s) de l'état")):
+        for n, label in ((len(wait), "indisponible(s)"), (len(ghost), "fantôme(s)"), (len(off), "désactivée(s)"), (len(hid), "masquée(s)"), (len(gone), "absente(s) de l'état")):
             line += f", {n} {label}" if n else ""
         out.append(line)
         for e in ents:
@@ -121,7 +129,7 @@ def report(query="netatmo"):
             hints.append(f"la MAISON « {name} » n'est plus fournie du tout par Netatmo à cette autorisation (ses relais et thermostats en dépendent) : ce n'est donc pas un thermostat isolé, mais la maison entière")
         elif ents and not alive and loaded:
             hints.append(f"« {name} » est connu de HA mais l'intégration, pourtant chargée, ne le fournit plus : Netatmo ne le renvoie plus à ce compte (maison retirée ou droits modifiés) ou sa clé d'accès a expiré ; à comparer avec l'application Netatmo")
-            if family_up == 0 and family:
+            if family_up == 0 and family and not family_wait:
                 hints.append(f"aucun appareil « {word} » ne répond, pas seulement celui-ci : c'est la connexion ou le jeton qui est en cause, pas l'appareil")
             elif family_up:
                 hints.append(f"le reste de « {word} » marche ({family_up} appareil(s)) : le problème est propre à ce type d'appareil, typiquement une autorisation manquante (thermostats), pas la connexion")
